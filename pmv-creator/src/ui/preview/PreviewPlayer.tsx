@@ -13,6 +13,8 @@ import { LocalMediaBadge } from "../localMedia";
 import { StartPanel } from "../StartPanel";
 import { useEffects } from "../effects";
 import { Compositor } from "./compositor";
+import { PictureIndex } from "../../model/pictures";
+import { ImageCache } from "./images";
 import { PREVIEW_SLOTS, PreviewEngine } from "./engine";
 
 /** The canvas is drawn at screen resolution, at most at the PMV's own. */
@@ -31,12 +33,15 @@ export function PreviewPlayer({ simple = false }: { simple?: boolean }) {
   const [audioLimited, setAudioLimited] = useState(false);
 
   // only what the sequence depends on – culling in the sidebar must not re-cue the players
-  const { tracks, output, audio, sources, layouts } = project;
+  const { tracks, output, audio, sources, layouts, pictures, images } = project;
+  const pictureIndex = useMemo(() => new PictureIndex(pictures, output.fps), [pictures, output.fps]);
+  const picturesRef = useRef({ index: pictureIndex, images, aspect: output.width / output.height });
+  picturesRef.current = { index: pictureIndex, images, aspect: output.width / output.height };
   const fx = useEffects(project);
   const fxRef = useRef(fx);
   fxRef.current = fx;
   // a stutter is a jump back inside a clip: one more segment, cued in another player like any cut
-  const segs = useMemo(() => withStutters(flattenTimeline(project), fx, output.fps), [tracks, output, audio, layouts, fx]);
+  const segs = useMemo(() => withStutters(flattenTimeline(project), fx, output.fps), [tracks, output, audio, layouts, pictures, fx]);
   const trans = useMemo(() => resolveTransitions(project, segs), [segs, sources]);
   const scenes = useScenes(useMemo(() => Object.keys(project.sources), [project.sources]));
   const fps = project.output.fps;
@@ -47,10 +52,12 @@ export function PreviewPlayer({ simple = false }: { simple?: boolean }) {
 
   useEffect(() => {
     const compositor = new Compositor(canvasRef.current!);
+    const cache = new ImageCache(() => drawRef.current());
     // a paused preview is worked out and drawn again when a picture arrives (a stream opened, a seek through): the clip
     // that was waiting for it takes over from the last picture held meanwhile
     const engine = new PreviewEngine(videoRefs.current.slice(0, PREVIEW_SLOTS), { listen: () => transport.listenLevel, onPicture: () => (transport.playing ? draw() : update()), onAudioLimit: setAudioLimited });
-    const draw = () => compositor.draw(engine.view, gradeRef.current, fxRef.current ? { tl: fxRef.current, t: transport.time } : null);
+    const draw = () => compositor.draw(engine.view, gradeRef.current, fxRef.current ? { tl: fxRef.current, t: transport.time } : null,
+      { ...picturesRef.current, cache, frame: Math.floor(transport.time * picturesRef.current.index.fps + 1e-6) });
     engineRef.current = engine;
     drawRef.current = draw;
     const update = () => {
@@ -81,6 +88,7 @@ export function PreviewPlayer({ simple = false }: { simple?: boolean }) {
       offStream();
       ro?.disconnect();
       engine.dispose();
+      cache.dispose();
     };
   }, [transport]);
 
@@ -89,7 +97,7 @@ export function PreviewPlayer({ simple = false }: { simple?: boolean }) {
     engineRef.current?.setTimeline({ segs, trans, fps, scenes, fit });
     engineRef.current?.render(transport.time, transport.playing);
     drawRef.current();
-  }, [segs, trans, fps, scenes, fit, transport, grade, fx]);
+  }, [segs, trans, fps, scenes, fit, transport, grade, fx, pictureIndex, images]);
 
   const cuts = useMemo(() => segs.map((s) => s.startFrame / fps), [segs, fps]);
   const jump = (dir: 1 | -1) => {
@@ -107,7 +115,7 @@ export function PreviewPlayer({ simple = false }: { simple?: boolean }) {
           <video key={k} ref={(el) => void (el && (videoRefs.current[k] = el))} muted playsInline preload="auto" />
         ))}
         <canvas ref={canvasRef} className="pmv-stage-canvas" />
-        {!tracks.some((tr) => tr.clips.length) && (
+        {!tracks.some((tr) => tr.clips.length) && !pictures.length && (
           <div className="pmv-stage-empty" title={t("The timeline is empty")}>
             <StartPanel />
           </div>

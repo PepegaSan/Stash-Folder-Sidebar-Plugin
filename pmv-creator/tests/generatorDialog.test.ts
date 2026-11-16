@@ -70,7 +70,7 @@ describe("settings saved by older versions", () => {
   it("turn their transitions into place and kind, and get their mood's effects", () => {
     localStorage.setItem("pmv-creator:generator", JSON.stringify({ mood: "maximal", style: { speed: 1, speedRamps: true, transitions: "flashBar", flashDrops: true } }));
     // … and their mood's split screens
-    expect(loadSaved("t1", ["t1"]).style).toEqual({ speed: 1, speedRamps: true, transitionOn: "bar", transitionType: "fadewhite", flashDrops: true, fx: moodEffects("maximal"), layouts: MOODS.maximal.style.layouts, split: "cols", layoutShape: {} });
+    expect(loadSaved("t1", ["t1"]).style).toEqual({ ...defaultSettings("t1").style, speed: 1, speedRamps: true, transitionOn: "bar", transitionType: "fadewhite", flashDrops: true, fx: moodEffects("maximal"), layouts: MOODS.maximal.style.layouts, split: "cols", layoutShape: {} });
     expect(moodEffects("maximal")).toMatchObject({ zoom: true, tunnel: true, hue: true, strobe: false });
     const fromPreset = withPreset(defaultSettings("t1"), { style: { transitions: "fadePhrase" } } as never);
     expect(fromPreset.style).toMatchObject({ transitionOn: "phrase", transitionType: "fade" });

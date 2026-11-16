@@ -559,7 +559,7 @@ function RenderDialogBody({ plan, warnings, onClose, guided = false }: { plan: R
         {pc && backend === "online" && (
           <PcRender
             disabled={active || recording || starting}
-            needs={helperFor({ split: plan.pieces.some((x) => x.kind === "layout"), looks: !!plan.grade || plan.pieces.some((x) => x.fx) })}
+            needs={helperFor({ pictures: plan.pieces.some((x) => x.pics?.length), split: plan.pieces.some((x) => x.kind === "layout"), looks: !!plan.grade || plan.pieces.some((x) => x.fx) })}
             onHelper={(id, name) => setHelper(id && name ? { id, name } : null)}
           />
         )}

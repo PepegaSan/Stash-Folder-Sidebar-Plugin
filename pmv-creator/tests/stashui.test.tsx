@@ -34,6 +34,25 @@ afterEach(() => {
 });
 
 describe("Stash UI extension module", () => {
+  it("registers controls only when supported, reads live time and cleans up on scene changes", () => {
+    const f = fakeStashUI();
+    const has = f.api.has;
+    f.api.has = (feature) => feature === "slot:player.controls" || has(feature);
+    setup(f.api as any);
+    const el = document.createElement("div");
+    const controller = new AbortController();
+    let time = 1;
+    f.slots["player.controls"].mount(el, { scene: { id: "42" }, time: () => time, signal: controller.signal });
+    const button = el.querySelector("button")!;
+    expect(button.textContent).toContain("PMV Creator");
+    time = 15.25;
+    button.click();
+    expect(f.gone[0]).toBe("p/pmv-creator/editor?scenes=42&t=15.3");
+    controller.abort();
+    expect(el.children).toHaveLength(0);
+    button.click();
+    expect(f.gone).toHaveLength(1);
+  });
   it("registers a Watch entry, the overlay page and the player/selection slots", () => {
     const f = fakeStashUI();
     setup(f.api as any);

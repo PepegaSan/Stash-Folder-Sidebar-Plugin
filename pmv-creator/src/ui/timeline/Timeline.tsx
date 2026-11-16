@@ -26,6 +26,10 @@ import { LayoutIcon, layoutLabel } from "../LayoutFields";
 import { reviewCut } from "../review";
 import { Waveform } from "./Waveform";
 import { ClearTimelineButton } from "./ClearTimelineButton";
+import { type PictureClip, createPicture } from "../../model/pictures";
+import { defaultSettings } from "../../generator/generate";
+import { pictureSettings } from "../../generator/pictures";
+import { collectImages } from "../generator/run";
 
 const HEAD_W = 120;
 const RULER_H = 30;
@@ -226,7 +230,7 @@ export function Timeline() {
   );
 
   // ------------------------------------------------------------------ split screen ranges: move / change length
-  const layDragRef = useRef<{ kind: LayoutDragKind; range: LayoutRange; x0: number; moved: boolean } | null>(null);
+  const layDragRef = useRef<{ kind: LayoutDragKind; range: LayoutRange | PictureClip; x0: number; moved: boolean } | null>(null);
   const onLayMove = (e: PointerEvent) => {
     const d = layDragRef.current;
     if (!d) return;
@@ -247,7 +251,7 @@ export function Timeline() {
       stop = start + r.duration;
     } else if (d.kind === "trim-start") start = clamp(snap(r.start + dx), 0, end - min);
     else stop = Math.max(r.start + min, snap(end + dx));
-    setPending({ type: "layout/put", layout: { ...r, start, duration: stop - start } });
+    setPending("images" in r ? { type: "picture/put", picture: { ...r, start, duration: stop - start } } : { type: "layout/put", layout: { ...r, start, duration: stop - start } });
   };
   const onLayUp = () => {
     window.removeEventListener("pointermove", onLayMove);
@@ -257,11 +261,11 @@ export function Timeline() {
     else if (d && !d.moved && (transport.time < d.range.start - EPS || transport.time >= d.range.start + d.range.duration - EPS)) transport.seek(d.range.start);
     setPending(null);
   };
-  const beginLayDrag = (e: React.PointerEvent, range: LayoutRange, kind: LayoutDragKind) => {
+  const beginLayDrag = (e: React.PointerEvent, range: LayoutRange | PictureClip, kind: LayoutDragKind) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    dispatch({ type: "ui", patch: { selectedLayoutId: range.id, selectedClipId: null } });
+    dispatch({ type: "ui", patch: "images" in range ? { selectedPictureId: range.id } : { selectedLayoutId: range.id } });
     layDragRef.current = { kind, range, x0: e.clientX, moved: false };
     window.addEventListener("pointermove", onLayMove);
     window.addEventListener("pointerup", onLayUp, { once: true });
@@ -278,6 +282,23 @@ export function Timeline() {
   };
 
   // ------------------------------------------------------------------ drop from the bin
+  const [pictureBusy, setPictureBusy] = useState(false);
+  const [pictureError, setPictureError] = useState("");
+  const addPicture = async () => {
+    const p = getState().present;
+    const start = Math.max(0, nearestGridTime(transport.time, p.beatGrid, 1));
+    setPictureBusy(true); setPictureError("");
+    try {
+      const s = p.generator?.settings ?? defaultSettings(p.tracks[0].id);
+      const media = await collectImages(pictureSettings(s.style.pictures), s.clips, s.seed + p.pictures.length);
+      if (!media.length) throw new Error(t("No images found for the pictures – loosen their filters."));
+      if (getState().present.id !== p.id) return;
+      const picture = createPicture("flash", start, beatLength(p.beatGrid), [media[0].imageId]);
+      dispatch({ type: "picture/put", picture, images: media });
+      dispatch({ type: "ui", patch: { selectedPictureId: picture.id } });
+    } catch (e) { setPictureError(String(e)); } finally { setPictureBusy(false); }
+  };
+
   const dropAction = (e: React.DragEvent): EditAction | null => {
     const payload = currentSnippetDrag();
     if (!payload) return null;
@@ -493,6 +514,19 @@ export function Timeline() {
               ))}
             </div>
           </div>
+
+          {(ui.advanced || view.pictures.length > 0) && <div className="pmv-tl-row pmv-pictures-row" style={{ height: LAY_H * 2 }}>
+            <div className="pmv-tl-head pmv-tl-head-lay"><span className="pmv-track-name">▣ {t("Pictures")}</span>
+              <button className="pmv-tbtn" disabled={pictureBusy} onClick={() => void addPicture()}>+ {t("Add")}</button></div>
+            <div className="pmv-lane pmv-lane-lay" style={{ ...gridStyle, height: LAY_H * 2 }} onPointerDown={(e) => { if (e.target === e.currentTarget) { dispatch({ type: "ui", patch: { selectedPictureId: null } }); seekFromPointer(e); } }}>
+              {view.pictures.map((r) => <div key={r.id} className={`pmv-picture-block is-${r.kind} ${ui.selectedPictureId === r.id ? "is-selected" : ""}`} style={{ left: r.start * zoom, width: Math.max(3, r.duration * zoom), top: r.kind === "flash" ? 1 : LAY_H + 1 }} onPointerDown={(e) => beginLayDrag(e, r, "move")} title={`${r.kind === "flash" ? t("Image flash") : t("Image overlay")} · ${r.images.length}`}>
+                <span className="pmv-picture-edge is-start" onPointerDown={(e) => beginLayDrag(e, r, "trim-start")} />
+                <span>{r.kind === "flash" ? t("Image flash") : t("Image overlay")}</span>
+                <span className="pmv-picture-edge is-end" onPointerDown={(e) => beginLayDrag(e, r, "trim-end")} />
+              </div>)}
+              {pictureError && <div className="pmv-picture-error" role="alert">{pictureError}</div>}
+            </div>
+          </div>}
 
           {view.tracks.map((track, trackIdx) => (
             <div key={track.id} className={`pmv-tl-row ${track.muted ? "is-muted" : ""} ${track.locked ? "is-locked" : ""}`} style={{ height: laneH }}>

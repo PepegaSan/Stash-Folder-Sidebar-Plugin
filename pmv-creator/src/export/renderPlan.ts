@@ -9,6 +9,7 @@ import { t } from "../i18n";
 import { dividerRects, fieldRect, fitInField, layoutFields } from "../model/layouts";
 import { type ColorGrade, colorGrade } from "../model/look";
 import type { FitMode, OutputSettings, PmvProject, TransitionType } from "../model/project";
+import { PictureIndex, resolvePictureFit } from "../model/pictures";
 import { type Segment, flattenTimeline, resolveTransitions, sourceTimeAt } from "../timeline/flatten";
 
 export const RENDER_PLAN_VERSION = 1;
@@ -17,6 +18,20 @@ export const RENDER_PLAN_VERSION = 1;
  * filtergraph goes into a file). Rarely reached – a cut in a clip could skip a source frame where the frame rates differ.
  */
 export const MAX_FX_FRAMES = 1800;
+export const MAX_PICTURE_INPUTS = 12;
+
+export interface PiecePicture {
+  path: string;
+  url: string;
+  imageId: string;
+  kind: "flash" | "overlay";
+  from: number;
+  to: number;
+  fit: "cover" | "contain";
+  opacity: number;
+  blockFrom: number;
+  blockTo: number;
+}
 
 export interface SourceRef {
   sceneId: string;
@@ -69,13 +84,13 @@ export interface PieceField {
   fit: FitMode;
 }
 
-export type RenderPiece =
+export type RenderPiece = { pics?: PiecePicture[] } & (
   | { kind: "clip"; frames: number; src: SourceRef; fx?: PieceFx }
   | { kind: "black"; frames: number; fx?: PieceFx }
   /** a = outgoing, b = incoming; null = black. */
   | { kind: "xfade"; frames: number; transition: TransitionType; a: SourceRef | null; b: SourceRef | null; fx?: PieceFx }
   /** A split screen: per group the clip's source (null = black), the fields, the dividers [x, y, w, h] in pixels. */
-  | { kind: "layout"; frames: number; groups: Array<SourceRef | null>; fields: PieceField[]; dividers: Array<[number, number, number, number]>; fx?: PieceFx };
+  | { kind: "layout"; frames: number; groups: Array<SourceRef | null>; fields: PieceField[]; dividers: Array<[number, number, number, number]>; fx?: PieceFx });
 
 export interface RenderAudio {
   path: string;
@@ -182,7 +197,20 @@ export function pieceFx(tl: EffectTimeline, from: number, frames: number, split 
  * Long pieces with effects are cut into several (a clip goes on frame-exactly), each gets its effects. A part never
  * starts past its file's last frame – FFmpeg would decode nothing there; from it the last picture stays, as unsplit.
  */
-function addEffects(pieces: RenderPiece[], tl: EffectTimeline, fps: number, sources: PmvProject["sources"]): RenderPiece[] {
+function addEffects(pieces: RenderPiece[], tl: EffectTimeline | null, fps: number, p: PmvProject, warnings: Set<string>): RenderPiece[] {
+  const sources = p.sources;
+  const index = new PictureIndex(p.pictures, fps);
+  const pictures = (from: number, frames: number): PiecePicture[] => index.within(from, from + frames).flatMap((s) => {
+    const media = p.images[s.imageId];
+    if (!media?.path) {
+      warnings.add(t("Image {id}: file path unknown – skipped", { id: s.imageId }));
+      return [];
+    }
+    return [{ path: media.path, url: `/image/${s.imageId}/image`, imageId: s.imageId, kind: s.clip.kind,
+      from: Math.max(0, s.from - from), to: Math.min(frames, s.to - from),
+      fit: resolvePictureFit(s.clip.fit, media, p.output.width / p.output.height), opacity: s.clip.opacity,
+      blockFrom: s.clipFrom - from, blockTo: s.clipTo - from }];
+  });
   const out: RenderPiece[] = [];
   let at = 0;
   const later = (src: SourceRef | null, off: number): SourceRef | null => {
@@ -193,17 +221,30 @@ function addEffects(pieces: RenderPiece[], tl: EffectTimeline, fps: number, sour
   };
   for (const piece of pieces) {
     const split = piece.kind === "layout";
-    const whole = pieceFx(tl, at, piece.frames, split);
-    if (!whole) out.push(piece);
-    else if (piece.kind === "xfade" || piece.frames <= MAX_FX_FRAMES) out.push({ ...piece, fx: whole });
-    else {
-      for (let off = 0; off < piece.frames; off += MAX_FX_FRAMES) {
-        const frames = Math.min(MAX_FX_FRAMES, piece.frames - off);
-        const fx = pieceFx(tl, at + off, frames, split) ?? undefined;
-        const extra = fx ? { fx } : {};
+    const whole = tl ? pieceFx(tl, at, piece.frames, split) : null;
+    {
+      for (let off = 0; off < piece.frames;) {
+        let frames = piece.kind === "xfade" ? piece.frames : Math.min(whole ? MAX_FX_FRAMES : piece.frames, piece.frames - off);
+        if (piece.kind === "black") {
+          // A gap without pictures must stay black even if the look has a brightness offset.
+          const edge = index.within(at + off, at + off + frames).flatMap((s) => [s.from, s.to]).filter((f) => f > at + off);
+          if (edge.length) frames = Math.min(frames, Math.min(...edge) - at - off);
+        }
+        if (piece.kind !== "xfade") {
+          const inputs = new Set<string>();
+          for (const s of index.within(at + off, at + off + frames)) {
+            inputs.add(`${s.clip.kind}:${s.imageId}:${s.clip.kind === "overlay" ? s.clip.id : ""}:${s.clip.fit}`);
+            if (inputs.size > MAX_PICTURE_INPUTS) { frames = Math.max(1, s.from - at - off); break; }
+          }
+        }
+        const fx = tl ? pieceFx(tl, at + off, frames, split) : null;
+        const pics = pictures(at + off, frames);
+        const extra = { ...(fx ? { fx } : {}), ...(pics.length ? { pics } : {}) };
         if (piece.kind === "black") out.push({ kind: "black", frames, ...extra });
+        else if (piece.kind === "xfade") out.push({ ...piece, ...extra });
         else if (piece.kind === "layout") out.push({ ...piece, frames, groups: piece.groups.map((g) => later(g, off)), ...extra });
         else out.push({ kind: "clip", frames, src: later(piece.src, off)!, ...extra });
+        off += frames;
       }
     }
     at += piece.frames;
@@ -300,7 +341,7 @@ export function buildRenderPlan(p: PmvProject, fx: EffectTimeline | null = null)
   }
   if (!segs.some((s) => s.clip || s.layout?.groups.some((g) => g))) warnings.add(t("The timeline has no clips"));
   const look = colorGrade(p.output);
-  const all = fx ? addEffects(pieces, fx, fps, p.sources) : pieces;
+  const all = addEffects(pieces, fx, fps, p, warnings);
 
   return {
     plan: {

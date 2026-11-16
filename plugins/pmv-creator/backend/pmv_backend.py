@@ -58,7 +58,7 @@ try:
 except ImportError:  # pragma: no cover
     audioop = None  # type: ignore[assignment]
 
-VERSION = "0.9.24"
+VERSION = "0.9.25"
 PLUGIN_ID = "pmv-creator"
 PLAN_VERSION = 1
 # Bump when piece_command() changes, invalidates cached pieces.
@@ -765,7 +765,7 @@ def glow_expr(beats: List[float]) -> str:
     return f"st(0,T-({last(0, len(beats))}));st(1,0.9*exp(-7*ld(0)));ld(1)*gte(ld(0),0)*gt(ld(1),0.05)"
 
 
-def fx_post_graph(fx: Dict[str, Any], out: Out, src: str, dst: str, font: Optional[str], dividers: Optional[List[tuple]] = None) -> Optional[str]:
+def fx_post_graph(fx: Dict[str, Any], out: Out, src: str, dst: str, font: Optional[str], dividers: Optional[List[tuple]] = None, flashes: Optional[List[tuple]] = None) -> Optional[str]:
     """[src] → split screen dividers (glowing on the beat), echo, tunnel, glitch, RGB split, negative, flash, strobe,
     words → [dst] – after the colour look, in this order like the editor's canvas, and like it in RGB."""
     words = fx["text"] if font else []
@@ -790,7 +790,8 @@ def fx_post_graph(fx: Dict[str, Any], out: Out, src: str, dst: str, font: Option
         for k, layer in enumerate(layers):
             parts.append(f"{layer}[{dst}d{i}l{k}]")
             nxt = label()
-            parts.append(f"[{cur}][{dst}d{i}l{k}]overlay={x}:{y}:format=gbrp:shortest=1[{nxt}]")
+            enable = f":enable='not({windows_expr(flashes)})'" if flashes else ""
+            parts.append(f"[{cur}][{dst}d{i}l{k}]overlay={x}:{y}:format=gbrp:shortest=1{enable}[{nxt}]")
             cur = nxt
 
     def at_frame(k: int) -> str:
@@ -915,6 +916,28 @@ def fx_post_graph(fx: Dict[str, Any], out: Out, src: str, dst: str, font: Option
     return ";".join(parts)
 
 
+def validate_pictures(pics: Any, frames: int) -> List[Dict[str, Any]]:
+    if pics is None:
+        return []
+    if not isinstance(pics, list) or len(pics) > 10000:
+        raise ValueError("invalid pictures")
+    for p in pics:
+        if not isinstance(p, dict) or p.get("kind") not in ("flash", "overlay") or p.get("fit") not in ("cover", "contain"):
+            raise ValueError("invalid picture kind/fit")
+        for key in ("from", "to", "blockFrom", "blockTo"):
+            if type(p.get(key)) is not int:
+                raise ValueError("picture frames must be integers")
+        if not 0 <= p["from"] < p["to"] <= frames or not p["blockFrom"] <= p["from"] < p["to"] <= p["blockTo"]:
+            raise ValueError("invalid picture window")
+        if not isinstance(p.get("opacity"), (int, float)) or not 0.1 <= p["opacity"] <= 0.9:
+            raise ValueError("invalid picture opacity")
+        if not isinstance(p.get("path"), str) or not p["path"] or not isinstance(p.get("imageId"), str):
+            raise ValueError("invalid picture source")
+        if p.get("url") != "/image/" + p["imageId"] + "/image" or not p["imageId"].isdigit():
+            raise ValueError("invalid picture URL")
+    return pics
+
+
 def piece_command(ff: str, piece: Dict[str, Any], out: Out, clip_audio: bool, dest: str, grade: Optional[Dict[str, Any]] = None,
                   font: Optional[str] = None, graph_file: Optional[str] = None) -> List[str]:
     """One piece -> one FFmpeg call. `font`: the words' font file; `graph_file`: where a long filtergraph goes (Windows
@@ -1033,10 +1056,44 @@ def piece_command(ff: str, piece: Dict[str, Any], out: Out, clip_audio: bool, de
     if pre:
         graph.append(pre)
         vout = "vz"
-    if grade and kind != "black":  # black stays black
+    pics = validate_pictures(piece.get("pics"), frames)
+    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    for pic in sorted(pics, key=lambda p: p["kind"] == "flash"):
+        key = (pic["kind"], pic["path"], pic["fit"], pic["blockFrom"] if pic["kind"] == "overlay" else None,
+               pic["blockTo"] if pic["kind"] == "overlay" else None, pic["opacity"] if pic["kind"] == "overlay" else None)
+        groups.setdefault(key, []).append(pic)
+    for i, group in enumerate(groups.values()):
+        pic = group[0]
+        idx = n_inputs
+        n_inputs += 1
+        inputs.extend([*input_args(pic), "-i", pic["path"]])
+        tag = f"pic{i}"
+        overlay = pic["kind"] == "overlay"
+        fit = fit_size(out.w, out.h, "blur" if not overlay and pic["fit"] == "contain" else pic["fit"], tag)
+        if overlay:
+            fit = fit.replace("color=black", "color=black@0")
+        chain = f"[{idx}:v:0]fps={out.rate},setpts=PTS-STARTPTS,trim=end_frame=1,format=rgba,{fit},setsar=1,format=rgba,tpad=stop_mode=clone:stop={frames}"
+        if overlay:
+            # Frame-exact fade product, including fractional fade lengths and blocks shorter than 0.3 seconds.
+            # Two FFmpeg fade filters round 0.15 seconds to whole frames and diverge from the canvas at 30 fps.
+            start, end = pic["blockFrom"], pic["blockTo"]
+            alpha = f"alpha(X,Y)*{f6(pic['opacity'])}*min(1,max(0,(N-({start}))/({f6(out.fps * 0.15)})))*min(1,max(0,({end}-N)/({f6(out.fps * 0.15)})))"
+            chain += f",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{alpha}'"
+        graph.append(chain + f"[{tag}]")
+        nxt = f"vp{i}"
+        win = windows_expr([(p["from"], p["to"]) for p in group])
+        if not overlay:
+            # A flash replaces the picture, including transparent PNG areas, just like the canvas's black fill.
+            matte = f"pm{i}"
+            graph.append(f"[{vout}]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{win}'[{matte}]")
+            vout = matte
+        graph.append(f"[{vout}][{tag}]overlay=eof_action=pass:enable='{win}'[{nxt}]")
+        vout = nxt
+    if grade and (kind != "black" or pics):  # black stays black unless pictures cover it
         graph.append(grade_graph(grade, out, vout, "vg"))
         vout = "vg"
-    post = fx_post_graph(fx, out, vout, "vf", font, validate_layout(piece, out)[2] if kind == "layout" else None) if fx else None
+    post = fx_post_graph(fx, out, vout, "vf", font, validate_layout(piece, out)[2] if kind == "layout" else None,
+                         [(p["from"], p["to"]) for p in pics if p["kind"] == "flash"]) if fx else None
     if post:
         graph.append(post)
         vout = "vf"
@@ -1104,7 +1161,7 @@ def final_command(ff: str, plan: Dict[str, Any], out: Out, list_path: str, dest:
 
 def piece_sources(piece: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The sources a piece reads: its clip, both sides of a transition, or every field group of a split screen."""
-    found = [piece.get(k) for k in ("src", "a", "b")] + list(piece.get("groups") or [])
+    found = [piece.get(k) for k in ("src", "a", "b")] + list(piece.get("groups") or []) + list(piece.get("pics") or [])
     return [s for s in found if isinstance(s, dict)]
 
 
@@ -1121,6 +1178,7 @@ def validate_plan(plan: Dict[str, Any]) -> Out:
     missing = set()
     for p in pieces:
         validate_fx(p.get("fx"), int(p["frames"]))
+        validate_pictures(p.get("pics"), int(p["frames"]))
         for s in piece_sources(p):
             if not is_url(s["path"]) and not os.path.isfile(s["path"]):
                 missing.add(s["path"])
@@ -1136,7 +1194,7 @@ def piece_key(piece: Dict[str, Any], plan: Dict[str, Any], font_id: str = "") ->
     o = plan["output"]
     relevant = {k: o.get(k) for k in ("width", "height", "fps", "fit", "videoCodec", "crf", "preset")}
     key: Dict[str, Any] = {"v": PIECE_VERSION, "piece": piece, "out": relevant, "clipAudio": bool(plan.get("clipAudio"))}
-    if plan.get("grade") and piece.get("kind") != "black":
+    if plan.get("grade") and (piece.get("kind") != "black" or piece.get("pics")):
         key["grade"] = plan["grade"]  # absent without a look: caches from before stay valid
     if piece.get("fx"):
         key["fx"] = FX_VERSION  # (the effects themselves are part of the piece)
@@ -2280,7 +2338,7 @@ def prepare_pc_plan(plan: Dict[str, Any], cfg: Dict[str, Any], base: str, api_ke
 
     for piece in plan.get("pieces") or []:
         for s in piece_sources(piece):
-            resolve(s, f"{base}/scene/{s.get('sceneId')}/stream")
+            resolve(s, base + s["url"] if str(s.get("url") or "").startswith("/") else f"{base}/scene/{s.get('sceneId')}/stream")
     music = plan.get("audio")
     if music and music.get("path"):
         resolve(music, base + music["url"] if str(music.get("url") or "").startswith("/") else None)
@@ -2501,7 +2559,8 @@ OPS: Dict[str, Callable[[Context, dict], Any]] = {
 # --------------------------------------------------------------------------------------- entry points
 
 def plugin_main() -> int:
-    raw = sys.stdin.read()
+    # Stash's raw plugin protocol is UTF-8, including on Windows with a legacy console code page.
+    raw = sys.stdin.buffer.read().decode("utf-8")
     payload = json.loads(raw) if raw.strip() else {}
     conn = payload.get("server_connection") or {}
     args = payload.get("args") or {}
@@ -2567,6 +2626,10 @@ def cli_main(argv: List[str]) -> int:
 
 
 def main() -> int:
+    # Stash and the CLI exchange UTF-8; redirected Windows streams otherwise use the console code page.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     signal.signal(signal.SIGTERM, _terminate_all)
     signal.signal(signal.SIGINT, _terminate_all)
     argv, launched = strip_protocol_args(sys.argv[1:])

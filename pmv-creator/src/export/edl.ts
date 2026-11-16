@@ -22,7 +22,8 @@ const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export function buildEdl(p: PmvProject): string {
   const fps = p.output.fps;
   const recOffset = 3600 * Math.round(fps);
-  const segs = flattenTimeline(p);
+  // Still-image blocks are editor effects; EDL carries only the underlying video cut.
+  const segs = flattenTimeline({ ...p, pictures: [] });
   const trans = resolveTransitions(p, segs);
   const tc = (f: number) => toTimecode(f, fps);
   const lines: string[] = [`TITLE: ${p.name.replace(/[\r\n]/g, " ").slice(0, 70)}`, "FCM: NON-DROP FRAME", ""];

@@ -1,5 +1,6 @@
 /** Stash GraphQL queries used for culling. */
 import { gql } from "./graphql";
+import { hiddenFolderIds, withoutHidden } from "./hidden";
 import type { StashMarkerWithScene, StashRef, StashScene } from "./types";
 
 const SCENE_CORE = `
@@ -68,7 +69,7 @@ export function queryScenes(sceneFilter: Record<string, unknown>, findFilter: Re
           count scenes { ${SCENE_CORE} scene_markers { ${markerFields(withEnd)} } }
         }
       }`,
-      { filter: findFilter, scene_filter: sceneFilter },
+      { filter: findFilter, scene_filter: withoutHidden(sceneFilter, await hiddenFolderIds()) },
     );
     return data.findScenes;
   });
@@ -77,13 +78,14 @@ export function queryScenes(sceneFilter: Record<string, unknown>, findFilter: Re
 /** Raw findSceneMarkers with their scenes. */
 export function queryMarkers(markerFilter: Record<string, unknown>, findFilter: Record<string, unknown>): Promise<{ count: number; markers: StashMarkerWithScene[] }> {
   return withMarkerFallback(async (withEnd) => {
+    const hidden = await hiddenFolderIds();
     const data = await gql<{ findSceneMarkers: { count: number; scene_markers: StashMarkerWithScene[] } }>(
       `query PmvFindMarkers($filter: FindFilterType, $mf: SceneMarkerFilterType) {
         findSceneMarkers(filter: $filter, scene_marker_filter: $mf) {
           count scene_markers { ${markerFields(withEnd)} scene { ${SCENE_CORE} } }
         }
       }`,
-      { filter: findFilter, mf: markerFilter },
+      { filter: findFilter, mf: hidden.length ? { ...markerFilter, scene_filter: withoutHidden((markerFilter.scene_filter as Record<string, unknown>) ?? {}, hidden) } : markerFilter },
     );
     return { count: data.findSceneMarkers.count, markers: data.findSceneMarkers.scene_markers };
   });

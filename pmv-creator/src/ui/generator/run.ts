@@ -14,6 +14,22 @@ import { savedSceneFilter } from "../../stash/savedFilters";
 import { primeScenes } from "../../stash/sceneCache";
 import type { StashRef, StashSceneCore } from "../../stash/types";
 import { getAudioAnalysis } from "../hooks";
+import { buildImageFilter } from "../../generator/material";
+import { type PictureSettings, pictureSettings } from "../../generator/pictures";
+import type { ImageMedia } from "../../model/pictures";
+import { gql } from "../../stash/graphql";
+import { hiddenFolderIds } from "../../stash/hidden";
+
+export async function collectImages(s: PictureSettings, clips: ClipOptions, seed: number, overlay = false): Promise<ImageMedia[]> {
+  const data = await gql<{ findImages: { images: Array<{ id: string; title: string | null; visual_files: Array<{ __typename: string; path?: string; width?: number; height?: number }> }> } }>(
+    `query PmvImages($filter: FindFilterType, $image_filter: ImageFilterType) {
+      findImages(filter: $filter, image_filter: $image_filter) { images { id title visual_files { __typename ... on ImageFile { path width height } } } }
+    }`, { filter: { per_page: 120, sort: `random_${seed >>> 0}` }, image_filter: buildImageFilter(s, clips, overlay, await hiddenFolderIds()) });
+  return data.findImages.images.flatMap((x) => {
+    const file = x.visual_files.find((f) => f.__typename === "ImageFile" && f.path);
+    return file ? [{ imageId: x.id, path: file.path!, title: x.title || x.id, width: file.width ?? 0, height: file.height ?? 0 }] : [];
+  });
+}
 
 export type Status = (msg: string) => void;
 
@@ -200,7 +216,7 @@ export interface RunOutcome {
 }
 
 export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead: number, status: Status): Promise<RunOutcome> {
-  s = { ...s, clips: normalizeMaterialOptions(s.clips) };
+  s = { ...s, clips: normalizeMaterialOptions(s.clips), style: { ...s.style, pictures: pictureSettings(s.style.pictures) } };
   const range = generationRange(p, s.target, playhead);
   if (!(range.to > range.from)) throw new Error(t("No range: without music choose “Bars” from the playhead."));
 
@@ -226,8 +242,16 @@ export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead
   const speedPct = makePercentile(Object.values(speedMaps).flatMap((m) => m.map((x) => x.speed)));
 
   status(t("Cutting to the beat…"));
+  const ps = s.style.pictures;
+  const pictures = { main: [] as ImageMedia[], overlay: [] as ImageMedia[] };
+  if (ps.picFlash || ps.picOverlay) {
+    status(t("Loading pictures from Stash…"));
+    if (ps.picFlash || ps.picOverSame) pictures.main = await collectImages(ps, s.clips, s.seed);
+    if (ps.picOverlay) pictures.overlay = ps.picOverSame ? pictures.main : await collectImages(ps, s.clips, s.seed ^ 0x6f766572, true);
+    if ((ps.picFlash && !pictures.main.length) || (ps.picOverlay && !pictures.overlay.length)) throw new Error(t("No images found for the pictures – loosen their filters."));
+  }
   let percent = -1;
-  const built = await buildGenerationAsync(p, s, range, { pools, sources, energy, context: { speedMaps, speedPct } }, (fraction) => {
+  const built = await buildGenerationAsync(p, s, range, { pools, sources, pictures, energy, context: { speedMaps, speedPct } }, (fraction) => {
     const next = Math.floor(fraction * 100);
     if (next !== percent) { percent = next; status(t("Cutting to the beat… {percent}%", { percent })); }
   });

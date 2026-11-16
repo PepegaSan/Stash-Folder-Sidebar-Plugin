@@ -141,12 +141,14 @@ Die Pipeline ist in [src/generator/](../src/generator/) in reine, getestete Stuf
 * **📌 Behalten** (P, `clip.pinned`): Erneutes Erzeugen lässt den Clip stehen. Slots, deren Mitte in einem behaltenen Clip liegt, bleiben leer, und der Clip zählt für die Vielfalt mit. Neue Clips weichen ihm aus, auch bei „Spur vorher leeren“.
 * **⊘ Szene raus** legt einen Ausschluss über die ganze Szene und würfelt alle ihre Clips neu, beides in einem Undo-Schritt. *Nie wieder verwenden* setzt in Stash den Tag `PMV Creator: skip`, den jeder Generator-Lauf ausfiltert (als `excludes` im Stash-Filter und zusätzlich auf dem Client). In der Szenen-Ansicht nimmt *Wieder erlauben* ihn ab. Genauso fallen die hier gerenderten PMVs (Tag `PMV Creator` aus 🏷) heraus, außer die Tags des Generators verlangen ihn (`skipTags` in `ui/generator/run.ts`; die Quelle *Auswahl* ist davon ausgenommen).
 
-**Abgleich mit dem Pepega PMV Generator** (`stash-pmv-plugins/plugins/pepega-pmvGenerator`):
+**Abgleich mit dem Pepega PMV Generator** (`stash-pmv-plugins/plugins/pmvGenerator`, bis Commit `0a0541ff80207602e623b1470ef92d069ffeaeeb`, geprüft am 16.11.2026):
 
 | Pepega | PMV Creator |
 |---|---|
+| Bilder: Blitz/Serie und transparentes Overlay, Filter, Bildrate, laute Teile | `model/pictures.ts` und `generator/pictures.ts`: eigener Seed-Zufallsstrom; Timeline-Blöcke in `project.pictures`, Datei-Snapshots in `project.images`. Gleichartige Blöcke überlappen sich nicht. Manuell bearbeitete Blöcke bleiben beim Generieren erhalten. `PictureIndex` und `pictureSpans` sind gemeinsame Zeitbasis für Vorschau, Schnellaufnahme und Render. |
+| Stash UI: versteckte Ordner, gespeicherte Ordnerfilter, `player.controls` | Ordnerpfade aus Browser/Plugin-Konfiguration werden mit `findFolders` aufgelöst; Suchabfragen schließen sie über `files_filter.parent_folder` aus. ID-Abfragen bleiben unverändert. Der sichtbare Player-Button übernimmt Szene und aktuelle Zeit. |
 | Clips aus: Filter, Playlist, Versus, Meistgesehen | Filter, Oft angesehen (30 Tage, sonst insgesamt), Projekt-Szenen, Auswahl. Playlists/Versus (Stash UI) fehlen noch |
-| Szenen / Bilder / Marker; Tags alle/eines/ausschließen, Haupt-Tags, Performer, Favoriten, Bewertung, Mindestlänge, Auflösung, Format, Ordner | gleiche Filterlogik (`buildFilter` portiert, inkl. „Haupt-Tags + eines“ auf dem Client). Ordner als „Pfad enthält“, keine Bilder |
+| Szenen / Bilder / Marker; Tags alle/eines/ausschließen, Haupt-Tags, Performer, Favoriten, Bewertung, Mindestlänge, Auflösung, Format, Ordner | gleiche Filterlogik (`buildFilter` portiert, inkl. „Haupt-Tags + eines“ auf dem Client). Ordner als „Pfad enthält“ bzw. gespeicherter Ordnerfilter; Bilder als eigene Blitz-/Overlay-Spur mit `buildImageFilter`. |
 | Tag-Stufen A → B → C, letzte auf Drops (2 Takte) und im Finale (letztes Zehntel) | gleich (`assignStages`). Eine leere Stufe leiht sich Clips von den anderen |
 | Schnitt automatisch nach Energie, Pace 8·4·2 / 4·2·1 / 2·1·1, Schwellen 0,4/0,72; fest alle N Beats; auf dem Taktraster; kürzester/längster Clip | gleich, in der einfachen Ansicht wie dort *Automatisch / Jeder Beat / Alle 2 Beats / Alle 4 Beats* (auf der „1“); zusätzlich *Muster* (z. B. `4,2,2`, auch halbe Beats) |
 | Übergänge beim Schnitt: Whip (Bewegungsunschärfe), Zoom-Einstieg, Flash | die 13 xfade-Übergänge der Timeline (Blitz, Überblenden, Schwarzblende, Auflösen, Wischen, Schieben, Kreis, Zoom, Unschärfe, Verpixeln, Uhr) oder *Mix* (jedes Mal ein anderer, nie zweimal derselbe, eigene Zufallsfolge – die Clips eines Seeds bleiben gleich); auf jedem Schnitt, jedem Takt oder pro Phrase. Längen: Blitz ≤ 0,12 s, Phrase 1 Beat, sonst ≤ 0,3 s bzw. ein Drittel des Clips |
@@ -202,6 +204,8 @@ Schema: [schema/pmv-project.schema.json](../schema/pmv-project.schema.json) · T
   "markers": [ { "id": "mrk_…", "time": 30.0, "label": "Drop" } ],
   "effects": { "zoom": true, "pulseOn": "beat", "pulseAmount": 1, "flash": true, "lines": true, "words": "", … },  // Beat-/Drop-Effekte
   "layouts": [ { "id": "lay_…", "start": 16.0, "duration": 8.0, "kind": "tri", "dir": "cols" } ],  // Split-Screens
+  "pictures": [ { "id": "pic_…", "start": 4, "duration": 2, "kind": "overlay", "images": ["17"], "step": 2, "opacity": 0.35, "fit": "auto" } ],
+  "images": { "17": { "imageId": "17", "path": "/media/image.png", "title": "Bild", "width": 1080, "height": 1920 } },
   "generator": { "settings": { "seed": 3, "clips": { … }, … }, "from": 0, "to": 213.4 },  // optional: letzter Lauf
   "cutTemplate": { "sceneId": "23", "title": "Other PMV", "duration": 90, "cuts": [0.53, 1.0, …],   // optional: Schnitte
                    "flashes": [14.97], "music": "Other PMV.m4a" }                                 // eines anderen PMV
@@ -239,6 +243,10 @@ type RenderPiece =
       fields: { rect: [x, y, w, h], group, fx, fy, fit }[]; dividers: [x, y, w, h][] };
 ```
 Die Summe aller `frames` ist exakt `totalFrames`, das ist getestet.
+
+Jeder Teil kann zusätzlich `pics` tragen: Bildpfad und Stash-URL, Bild-ID, Art, Einpassung, Deckkraft und lokale Frame-Grenzen für Bild und Gesamtblock. Mehr als zwölf verschiedene Bildeingänge teilen ein Teil weiter; Übergänge bleiben zusammen. Overlay-Zeiten laufen über Teilgrenzen unverändert weiter. Fehlende Bildpfade erzeugen eine Warnung.
+
+Die Zeichenreihenfolge lautet: Clips/Felder und deren Zoom/Farbrausch → Bild-Overlay → Bild-Blitz → Farb-Look → Trennlinien (außer während eines Bild-Blitzes) → übrige Effekte. Bilder pulsieren nicht und erhalten keinen Farbrausch. FFmpeg liest Einzelbilder ohne `-loop` und verlängert sie mit `tpad`; das funktioniert auch über HTTP beim PC-Helper. Die Overlay-Alphaformel wird framegenau mit `geq` berechnet, weil zwei `fade`-Filter 0,15 s bei 30 fps auf ganze Frames runden und damit vom Canvas abweichen würden. EDL und OTIO lassen Bild-Blöcke aus.
 
 ### 7.2 FFmpeg-Pipeline (Backend)
 1. **Pro Teil ein FFmpeg-Aufruf mit eigenem Filtergraph** → einheitliche Zwischendatei (H.264 + PCM, MOV mit exakter Timescale):

@@ -1,4 +1,14 @@
 /* PMV Creator – everything is scoped below .pmv-root (plus the modal/menu helpers it renders). */
+.pmv-root .pmv-picture-block { position: absolute; height: 22px; border: 1px solid #e8b66c; border-radius: 3px; background: #694a22; color: #fff; overflow: hidden; white-space: nowrap; cursor: grab; padding: 1px 7px; box-sizing: border-box; font-size: 11px; }
+.pmv-root .pmv-picture-block.is-overlay { border-color: #a8a1ec; background: #494071; }
+.pmv-root .pmv-picture-block.is-selected { outline: 2px solid #fff; outline-offset: -2px; }
+.pmv-root .pmv-picture-edge { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 1; }
+.pmv-root .pmv-picture-edge.is-start { left: 0; }
+.pmv-root .pmv-picture-edge.is-end { right: 0; }
+.pmv-root .pmv-picture-error { position: relative; background: var(--pmv-panel); color: #ffb4b4; padding: 4px; }
+.pmv-root .pmv-picture-settings { display: grid; gap: 8px; }
+.pmv-root .pmv-pictures-row .pmv-tl-head { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.pmv-root .pmv-pictures-row .pmv-track-name { flex: none; }
 .pmv-super { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .pmv-super, .pmv-super-main, .pmv-super-card, .pmv-super-error { box-sizing: border-box; min-width: 0; }
 .pmv-super-card > * { min-width: 0; }

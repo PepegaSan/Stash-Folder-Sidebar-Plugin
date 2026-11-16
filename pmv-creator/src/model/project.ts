@@ -4,6 +4,7 @@ import { DEFAULT_EFFECTS, type EffectSettings } from "./effects";
 import { uid } from "./ids";
 import { type LayoutRange, cleanLayouts } from "./layouts";
 import type { LookSettings } from "./look";
+import { cleanPictures, pictureEnd, type PictureClip, type ImageMedia } from "./pictures";
 
 /** Mirrors schema/pmv-project.schema.json. Bump together with migrateProject(). */
 export const SCHEMA_VERSION = 1;
@@ -185,6 +186,8 @@ export interface PmvProject {
   tracks: Track[];
   /** Split screens: ranges of the timeline whose fields show the clips of several tracks at once. */
   layouts: LayoutRange[];
+  pictures: PictureClip[];
+  images: Record<string, ImageMedia>;
   markers: TimelineMarker[];
   /** Last generator run; absent for projects that were never generated. */
   generator?: GeneratorMemo | null;
@@ -200,6 +203,7 @@ export const audioEnd = (a: AudioTrack): Seconds => a.start + Math.max(0, a.dura
 export function projectDuration(p: PmvProject): Seconds {
   let end = p.audio ? audioEnd(p.audio) : 0;
   for (const t of p.tracks) for (const c of t.clips) end = Math.max(end, clipEnd(c));
+  for (const pic of p.pictures) end = Math.max(end, pictureEnd(pic));
   return end;
 }
 
@@ -240,6 +244,8 @@ export function createProject(name = t("New PMV")): PmvProject {
     exclusions: [],
     tracks: [createTrack("V2"), createTrack("V1")],
     layouts: [],
+    pictures: [],
+    images: {},
     markers: [],
   };
 }
@@ -277,6 +283,8 @@ export function migrateProject(raw: unknown): PmvProject {
     beatGrid: { ...base.beatGrid, ...r.beatGrid },
     clipVolume: typeof r.clipVolume === "number" && Number.isFinite(r.clipVolume) ? Math.min(2, Math.max(0, r.clipVolume)) : 0,
     sources: r.sources ?? {},
+    pictures: cleanPictures(Array.isArray(r.pictures) ? r.pictures : []),
+    images: r.images ?? {},
     bin: r.bin ?? [],
     exclusions: r.exclusions ?? [],
     markers: r.markers ?? [],

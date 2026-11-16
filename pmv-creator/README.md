@@ -1,5 +1,9 @@
 # PMV Creator – Stash plugin
 
+**Neu in 0.9.25:** Bild-Blitz und transparente Bild-Overlays aus der Stash-Bibliothek, mit eigener Timeline-Spur und reproduzierbarer Planung aus dem Seed. Im Generator unter **Bilder** (einfache Ansicht: aufklappbar; **Advanced**: alle Optionen) aktivieren. Standardmäßig bleiben Bilder aus. Auf der Bildspur lassen sich Blöcke verschieben und an den Rändern trimmen; der Inspector ändert Art, Deckkraft, Einpassung und Bildserie. Manuell bearbeitete Blöcke bleiben bei erneutem Generieren erhalten. Vorschau, Schnellaufnahme und FFmpeg verwenden dieselben Bildspannen; für PC-Render mit Bildern ist Helper **0.9.25** erforderlich. **EDL/OTIO enthalten keine Bild-Blöcke.**
+
+Versteckte Ordner aus Stash UI werden in Suche und Generatorquellen ausgeschlossen. Bereits im Projekt gespeicherte Szenen bleiben per ID erreichbar. Der beschriftete Button in der Stash-UI-Playersteuerung öffnet die Szene an der aktuellen Stelle im Editor.
+
 Deterministic PMV (music video) editor inside [Stash](https://github.com/stashapp/stash): pick scenes and markers (culling), arrange them on a beat grid, fine-tune every clip and render frame-exactly with FFmpeg – or hand the cut to DaVinci Resolve & Co. as OTIO/EDL. Works in classic Stash and in [Stash UI](https://github.com/anonym88312/stash-pmv-plugins).
 
 *Deutsch: [README.de.md](README.de.md)*

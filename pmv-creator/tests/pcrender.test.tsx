@@ -9,6 +9,10 @@ import type { RenderHelper } from "../src/stash/backend";
 afterEach(() => vi.useRealTimers());
 
 describe("render helper download", () => {
+  it("requires the picture-capable helper only for a picture plan", () => {
+    expect(helperFor({ split: false, looks: false, pictures: true }).version).toBe("0.9.25");
+    expect(helperFor({ split: false, looks: false }).version).toBe("0.9.7");
+  });
   const BrowserURL = URL;
   const template = 'VERSION = "0.9.16"\nHELPER_DEFAULTS: Dict[str, str] = {}';
   const helper: RenderHelper = { id: "pc", name: "Test PC", online: true, version: "0.9.15", lastSeen: 1, config: { outputDir: "", mappings: [] } };

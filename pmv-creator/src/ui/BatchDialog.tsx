@@ -301,7 +301,7 @@ export function BatchDialog() {
             {pc && (
               <PcRender
                 disabled={busy}
-                needs={helperFor({ split: usesSplit(settings.style.layouts), looks: !!colorGrade(base.output) || anyEffect(settings.style.fx) })}
+                needs={helperFor({ pictures: !!settings.style.pictures?.picFlash || !!settings.style.pictures?.picOverlay || base.pictures.length > 0, split: usesSplit(settings.style.layouts), looks: !!colorGrade(base.output) || anyEffect(settings.style.fx) })}
                 onHelper={(id, name) => setHelper(id && name ? { id, name } : null)}
               />
             )}

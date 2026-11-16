@@ -41,6 +41,7 @@ export function snapOptions(p: PmvProject, ui: UiState, playhead: number, exclud
   if (p.audio) points.push(p.audio.start, audioEnd(p.audio));
   for (const t of p.tracks) for (const c of t.clips) if (c.id !== excludeId) points.push(c.start, clipEnd(c));
   for (const r of p.layouts) if (r.id !== excludeId) points.push(r.start, r.start + r.duration);
+    for (const r of p.pictures) if (r.id !== excludeId) points.push(r.start, r.start + r.duration);
   return { grid: p.beatGrid, division: ui.snapDivision, points, threshold: 8 / ui.zoom };
 }
 

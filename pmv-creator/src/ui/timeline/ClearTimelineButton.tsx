@@ -10,7 +10,7 @@ export function ClearTimelineButton({ onClear }: { onClear?: () => void }) {
   return <button className="btn btn-sm btn-secondary" disabled={!canClearTimeline(p)}
     title={locked ? t("Unlock tracks with clips first.") : undefined}
     onClick={() => {
-      if (!window.confirm(t("Remove all video clips, split screens and timeline markers? Your song and My clips stay in the project."))) return;
+      if (!window.confirm(t("Remove all video clips, pictures, split screens and timeline markers? Your song and My clips stay in the project."))) return;
       transport.pause();
       transport.seek(0);
       dispatch({ type: "timeline/clear" });

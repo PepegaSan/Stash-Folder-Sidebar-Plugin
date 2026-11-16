@@ -175,6 +175,7 @@ function useShortcuts() {
           case "Backspace":
             if (sel) dispatch({ type: "clip/delete", clipId: sel, ripple: e.shiftKey });
             else if (ui.selectedLayoutId) dispatch({ type: "layout/remove", layoutId: ui.selectedLayoutId });
+            else if (ui.selectedPictureId) dispatch({ type: "picture/remove", pictureId: ui.selectedPictureId });
             break;
           case "s":
             if (sel) dispatch({ type: "clip/split", clipId: sel, time: transport.time });
@@ -202,7 +203,7 @@ function useShortcuts() {
             break;
           case "Escape":
             // first leave "replace all" picking, then clear the selection
-            dispatch({ type: "ui", patch: ui.swapFrom ? { swapFrom: null } : { selectedClipId: null, selectedSnippetId: null, selectedLayoutId: null } });
+            dispatch({ type: "ui", patch: ui.swapFrom ? { swapFrom: null } : { selectedClipId: null, selectedSnippetId: null, selectedLayoutId: null, selectedPictureId: null } });
             break;
           case "Home":
             transport.seek(0);

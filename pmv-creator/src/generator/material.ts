@@ -1,6 +1,8 @@
 /** Generator stage "clips": Stash filters (ported from Pepega's buildFilter) and candidates from scenes/markers. */
 import { snippetFromMarker, snippetFromRange } from "../culling/culling";
 import type { Snippet } from "../model/project";
+import type { PictureSettings } from "./pictures";
+import { withoutHidden } from "../stash/hidden";
 import { type StashMarker, type StashRef, type StashSceneCore, sceneTitle } from "../stash/types";
 
 export interface MaterialItem {
@@ -63,6 +65,21 @@ export interface ClipOptions {
 const MAX_RES: Record<number, string> = { 720: "FULL_HD", 1080: "QUAD_HD", 1440: "VR_HD" }; // "up to …" = below the next size
 
 const ids = (refs: StashRef[]) => refs.map((r) => r.id);
+
+export function buildImageFilter(s: PictureSettings, clips: ClipOptions, overlay = false, hidden: string[] = []): Record<string, unknown> {
+  const own = overlay && !s.picOverSame;
+  const same = !own && s.picSame;
+  const tags = own ? s.picOverTags : same ? clips.tags : s.picTags;
+  const xtags = own ? s.picOverXtags : same ? clips.xtags : s.picXtags;
+  const performers = own ? s.picOverPerfs : same ? clips.performers : s.picPerfs;
+  const f: Record<string, unknown> = {};
+  if (tags.length || xtags.length) f.tags = { value: ids(tags), modifier: same && clips.tagMode === "all" ? "INCLUDES_ALL" : "INCLUDES", depth: 0, ...(xtags.length ? { excludes: ids(xtags) } : {}) };
+  if (same && clips.mainTags.length) f.AND = { tags: { value: ids(clips.mainTags), modifier: "INCLUDES_ALL", depth: 0 } };
+  if (performers.length) f.performers = { value: ids(performers), modifier: same && clips.perfMode === "all" ? "INCLUDES_ALL" : "INCLUDES" };
+  const shape = s.picShapeSame ? clips.shape : s.picShape;
+  if (shape !== "all") f.orientation = { value: [shape.toUpperCase()] };
+  return withoutHidden(f, hidden);
+}
 
 /** One authoritative material choice; legacy kind/preferMarkers cannot silently narrow it. */
 export function normalizeMaterialOptions(o: ClipOptions): ClipOptions {

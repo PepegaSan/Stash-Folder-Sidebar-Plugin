@@ -1,10 +1,28 @@
 # Testbericht: Erstnutzer-Durchlauf in echtem Stash
 
-**Aktuelle Ergänzung:** [Varianz-Laufzeitkorrektur 0.9.13](#varianz-laufzeitkorrektur-0913), [Generator-Varianz vom 01.11.2026](#generator-varianz-am-01112026) und [Audio-Nachprüfung vom 31.10.2026](#nachprüfung-am-31102026-arbeitsstand-nach-0911). Der ursprüngliche Bericht unten bleibt als historischer Nachweis für den Stand vom 21.10. erhalten.
+**Aktuelle Ergänzung:** [Bilder und Stash-UI-Abgleich 0.9.25](#bilder-und-stash-ui-abgleich-0925). Die älteren Abschnitte bleiben als historische Nachweise erhalten.
 
 **Stand:** 21.10.2026 · **Stash:** v0.31.1 (Windows, isolierte Zweitinstanz auf Port 9977, eigene Datenbank) · **Browser:** Edge 155 · **Material:** 26 Testvideos (22 Szenen, 15 s bis 2 h 24 min, H.264 und HEVC, 360p bis 1080p60), 17 angelegte Marker, 5 Tags, 2 Performer, ein synthetischer 128-BPM-Track.
 
 Die Umgebung lässt sich nachstellen mit [tests/e2e-stash/start-stash.ps1](../tests/e2e-stash/start-stash.ps1) (isolierte Instanz) und [tests/e2e-stash/sync-plugin.ps1](../tests/e2e-stash/sync-plugin.ps1) (Build → Plugin-Ordner → „Plugins neu laden“). Die Oberfläche wurde über Edge mit Remote-Debugging bedient; jeder Schritt wurde per Screenshot und DOM-Abfrage geprüft.
+
+## Bilder und Stash-UI-Abgleich 0.9.25
+
+**Stand: 16.11.2026.** Abgleich mit `anonym88312/stash-pmv-plugins`, Commit `0a0541ff80207602e623b1470ef92d069ffeaeeb`. Testumgebung: isoliertes Stash **v0.31.1** auf Port 9977, **Stash UI 3.146.0**, Headless Edge mit eigenem Profil. Für die neuen Bildprüfungen wurden ein synthetisches Video und zwei einfarbige PNGs verwendet. Der Projektpfad unter `C:\Users\sufi2\Projects` ist eine Verknüpfung auf `E:\Projects\PMV Creator`; Builds und Tests liefen am tatsächlichen Pfad.
+
+`npx tsc --noEmit`, **329 Vitest-Tests in 33 Dateien**, `npm run i18n:check` (**1015 Einträge, keine fehlenden oder leeren Übersetzungen**) und beide Plugin-Builds sind erfolgreich. Die zusätzlichen Tests prüfen unter anderem Migration, Bildspannen, Alpha-Rampen, Seed-Reproduzierbarkeit, manuelle Blöcke bei erneuter Generierung, Undo, Bildfilter, Helferversion und Renderstücke mit vielen Bildern. Überblendungen bleiben ungeteilt; leere Lücken bleiben bei einem Farb-Look schwarz. EDL und OTIO bleiben beim Hinzufügen von Bildblöcken unverändert.
+
+`python tests/backend_e2e.py` ist mit echtem FFmpeg vollständig erfolgreich. Neue Prüfungen rendern Bilder von lokalen Dateien und über HTTP mit API-Key, kontrollieren die Ein-/Ausblendung über Stückgrenzen, framegenaue Dauer, transparente PNG-Blitze auf schwarzem Hintergrund und die Zeichenreihenfolge: kein Clip-Farbrausch auf Bildern, keine Trennlinie während eines Bild-Blitzes, nachfolgende Effekte weiterhin wirksam. Der vollständige PC-Render, Segment-Cache, Audio, 29,97 fps und erzeugte Render-Skripte bestehen ebenfalls. Ein dabei aufgedeckter Windows-Codierungsfehler ist behoben: Plugin-Eingaben und Backend-Ausgaben verwenden UTF-8; Umlaute im Projektnamen werden geprüft.
+
+Die Browserprüfungen waren in beiden Hosts erfolgreich, ohne JavaScript-Seitenfehler:
+
+- Bildspur und Inspector: Verschieben, Randtrimmen, Löschen, Rückgängig, Hinzufügen, Bildanzahl, andere Bilder samt Datei-Snapshots und Entfernen.
+- Generator: Bild-Blitz und Overlay erzeugt; manuelle Blöcke erhalten. In der einfachen Ansicht ist der Bildbereich zunächst eingeklappt, beide Effekte sind standardmäßig ausgeschaltet.
+- Vorschau und achtsekündige Schnellaufnahme: an den drei geprüften Stellen stimmen die Farbwerte mit dem FFmpeg-Referenzvideo bis auf höchstens zwei RGB-Stufen überein. Dies ist ein Stichprobenvergleich des synthetischen Materials, kein Nachweis identischer Pixel jedes Frames bei beliebiger Echtzeitlast.
+- Alle neun Einstiege: klassische Navigation und Performer-Seite; Stash-UI-Navigation, Performer-/Tag-Kopf, Auswahlleiste, Playersteuerung, Player-Info und Player-Menü. Alle drei Player-Einstiege übernehmen die aktuelle Position von 2,4 Sekunden.
+- Versteckter Testordner: Szenen-, Marker- und Bildabfragen liefern danach keine Treffer; direkte Szenen-IDs bleiben ladbar. Die Tests decken außerdem Serverkonfiguration, einen veralteten Browserstand und lokale Änderungen vor Abschluss der Stash-UI-Speicherung ab.
+
+Die Laufprotokolle, Messwerte, Screenshots und synthetischen Testdateien liegen ausschließlich unter `.tmp-e2e/`. Die Synology-Installation wurde nicht verändert oder direkt getestet. Die Veröffentlichung ist ein eigener Schritt nach ausdrücklicher Freigabe.
 
 ## CSP beim Helferstart 0.9.17
 

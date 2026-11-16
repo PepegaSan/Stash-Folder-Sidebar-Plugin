@@ -16,15 +16,17 @@ import { LayoutInspector } from "./LayoutFields";
 import { useMusic } from "./music";
 import { SongLibraryButton } from "./SongLibrary";
 import { ClipAudioApply } from "./ClipAudioApply";
+import { PictureInspector } from "./PictureFields";
 
 export function Inspector() {
   const { state } = useEditor();
   const loc = state.ui.selectedClipId ? findClip(state.present, state.ui.selectedClipId) : null;
   const range = !loc && state.ui.selectedLayoutId ? state.present.layouts.find((x) => x.id === state.ui.selectedLayoutId) : undefined;
+  const picture = state.present.pictures.find((x) => x.id === state.ui.selectedPictureId);
   // keyed by the mode: "More…" blocks open up when advanced is switched on
   return (
     <div className="pmv-inspector" key={String(state.ui.advanced)}>
-      {loc ? <ClipInspector loc={loc} /> : range ? <LayoutInspector range={range} /> : <ProjectInspector />}
+      {loc ? <ClipInspector loc={loc} /> : range ? <LayoutInspector range={range} /> : picture ? <PictureInspector key={picture.id} picture={picture} /> : <ProjectInspector />}
     </div>
   );
 }

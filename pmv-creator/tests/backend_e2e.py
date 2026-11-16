@@ -140,7 +140,7 @@ def run_preview_server(video, tmp):
     return server
 
 
-def run_stream_server(video):
+def run_stream_server(video, image=None):
     """Stand-in for Stash's /scene/{id}/stream (range requests); records paths and the ApiKey header."""
     import http.server
     import threading
@@ -151,6 +151,14 @@ def run_stream_server(video):
         def do_GET(self):
             server.requests.append(self.path)
             server.keys.append(self.headers.get("ApiKey"))
+            if self.path == "/image/1/image" and image:
+                payload = Path(image).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if not (self.path.startswith("/scene/") and self.path.endswith("/stream")):
                 self.send_error(404)
                 return
@@ -182,7 +190,7 @@ def run_stream_server(video):
 
 
 def run_plugin(payload, env):
-    r = subprocess.run([sys.executable, str(BACKEND)], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=600)
+    r = subprocess.run([sys.executable, str(BACKEND)], input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=600)
     out = json.loads(r.stdout.strip().splitlines()[-1])
     if "error" in out:
         raise AssertionError(f"plugin error: {out['error']}\n{r.stderr}")
@@ -190,10 +198,13 @@ def run_plugin(payload, env):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     if not FFMPEG or not FFPROBE:
         print("SKIP: ffmpeg/ffprobe not on PATH")
         return 0
-    with tempfile.TemporaryDirectory(prefix="pmv-e2e-") as tmp:
+    (ROOT / ".tmp-e2e").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="backend-", dir=ROOT / ".tmp-e2e") as tmp:
         tmp = Path(tmp)
         a = tmp / "a 25fps's.mp4"  # space + quote: exercises concat/script escaping
         b = tmp / "b60.mp4"
@@ -234,6 +245,40 @@ def main():
         check_output(out, total)
         assert first["cached"] == 0, first
         print(f"ok  CLI render: {total} frames, {first['seconds']} s")
+
+        # Pictures: a single-frame file, translucent overlay across a piece boundary, and an opaque flash.
+        red = tmp / "red.png"
+        sh([FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=100x180", "-frames:v", "1", str(red)])
+        def pic(kind, start, end, block_start, block_end, fit="cover"):
+            return {"imageId": "1", "path": str(red), "url": "/image/1/image", "kind": kind, "from": start, "to": end,
+                    "blockFrom": block_start, "blockTo": block_end, "fit": fit, "opacity": 0.5}
+        pp = dict(plan, totalFrames=60, clipAudio=False, audio=None, pieces=[
+            {"kind": "black", "frames": 20, "pics": [pic("overlay", 0, 20, 0, 60)]},
+            {"kind": "black", "frames": 40, "pics": [pic("overlay", 0, 40, -20, 40), pic("flash", 10, 20, 10, 20, "contain")]},
+        ])
+        pp_path = tmp / "pictures.json"
+        pp_path.write_text(json.dumps(pp), encoding="utf-8")
+        pp_out = tmp / "pictures.mp4"
+        sh([sys.executable, str(BACKEND), "render", str(pp_path), "-o", str(pp_out), "--ffmpeg", FFMPEG, "--cache", str(cache)])
+        check_output(pp_out, 60, expect_audio=False)
+        dark, fading, mid, seam, flash, after, ending = [frame_rgb(pp_out, n) for n in (0, 2, 10, 20, 31, 41, 59)]
+        assert dark[0] < 8 and 35 < fading[0] < 80 and 110 < mid[0] < 140, (dark, fading, mid)
+        assert abs(mid[0] - seam[0]) < 5 and flash[0] > 190 and abs(mid[0] - after[0]) < 5, (mid, seam, flash, after)
+        assert ending[0] < 45 and mid[1] < 8, (ending, mid)
+        print("ok  pictures: still input, overlay fade across pieces, opaque contain flash, exact frame count")
+
+        translucent = tmp / "translucent.png"
+        sh([FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=red@0.5:s=100x180,format=rgba", "-frames:v", "1", str(translucent)])
+        transparent_plan = dict(plan, totalFrames=15, clipAudio=False, audio=None, pieces=[
+            {"kind": "clip", "frames": 15, "src": src(b, 0, has_audio=False),
+             "pics": [dict(pic("flash", 0, 15, 0, 15), path=str(translucent))]},
+        ])
+        transparent_path = tmp / "transparent-plan.json"
+        transparent_path.write_text(json.dumps(transparent_plan), encoding="utf-8")
+        sh([sys.executable, str(BACKEND), "render", str(transparent_path), "-o", str(tmp / "transparent.mp4"), "--ffmpeg", FFMPEG, "--cache", str(cache)])
+        transparent_rgb = frame_rgb(tmp / "transparent.mp4", 7)
+        assert 120 < transparent_rgb[0] < 135 and max(transparent_rgb[1:]) < 8, transparent_rgb
+        print("ok  transparent flash: PNG alpha composites on black, never on the clips below")
 
         # 2) re-render hits the cache for every piece
         r = sh([sys.executable, str(BACKEND), "render", str(plan_path), "-o", str(out), "--ffmpeg", FFMPEG, "--cache", str(cache)])
@@ -300,10 +345,10 @@ def main():
         conn = {"Scheme": "http", "Port": 1, "Dir": str(tmp)}
         call = lambda args: run_plugin({"server_connection": conn, "args": args}, env)  # noqa: E731
         assert call({"op": "ping"})["ffmpeg"], "ffmpeg not resolved"
-        project = {"id": "pmv_e2e", "name": "E2E", "updatedAt": "2026-01-01T00:00:00Z", "tracks": []}
+        project = {"id": "pmv_e2e", "name": "E2E Bilderprüfung", "updatedAt": "2026-01-01T00:00:00Z", "tracks": []}
         call({"op": "save_project", "project": project})
         assert call({"op": "list_projects"})[0]["id"] == "pmv_e2e"
-        assert call({"op": "load_project", "id": "pmv_e2e"})["name"] == "E2E"
+        assert call({"op": "load_project", "id": "pmv_e2e"})["name"] == "E2E Bilderprüfung"
         call({"op": "delete_project", "id": "pmv_e2e"})
         assert call({"op": "list_projects"}) == []
         blob = music.read_bytes()
@@ -377,6 +422,23 @@ def main():
         hb = importlib.util.module_from_spec(mod_spec)
         mod_spec.loader.exec_module(hb)
         hb.PLAIN_LOG = True
+        picture_server = run_stream_server(a, red)
+        try:
+            remote_pictures = hb.prepare_pc_plan(pp, {}, f"http://127.0.0.1:{picture_server.server_port}", "picture-key", True)
+            assert remote_pictures["pieces"][0]["pics"][0]["path"].endswith("/image/1/image")
+            hb.render_plan(remote_pictures, FFMPEG, tmp / "http-pictures.mp4", tmp / "pic-http-cache", tmp / "pic-http-work")
+            check_output(tmp / "http-pictures.mp4", 60, expect_audio=False)
+            assert "/image/1/image" in picture_server.requests and all(k == "picture-key" for k in picture_server.keys)
+            assert frame_rgb(tmp / "http-pictures.mp4", 31)[0] > 190
+            for invalid in [dict(pic("flash", 0, 10, 0, 10), to=70), dict(pic("overlay", 0, 10, 0, 10), opacity=float("nan")), dict(pic("flash", 0, 10, 0, 10), url="/scene/1/stream")]:
+                try:
+                    hb.validate_pictures([invalid], 60)
+                    raise AssertionError("invalid picture accepted")
+                except ValueError:
+                    pass
+            print("ok  pictures over HTTP: PC helper source URL, API key, single-frame input, validation")
+        finally:
+            picture_server.shutdown()
         assert hb.map_path("/data/clips/a b.mp4", [{"from": "/data/", "to": "Y:\\"}, {"from": "/data/clips/", "to": "Z:\\c"}]) == "Z:\\c\\a b.mp4"
         assert hb.map_path("/other/x.mp4", [{"from": "/data/", "to": "Y:\\"}]) is None
         # the way back (a PC render saved in a folder Stash sees): drive letters loosely, the longest mapping wins
@@ -591,6 +653,21 @@ def main():
             on, off = luma(full_frame(tmp / "split.mp4", 60), 214, 20, 215, 340), luma(full_frame(tmp / "split.mp4", 73), 214, 20, 215, 340)
             assert on > 60 and off < 40, (on, off)
             print(f"ok  split screens: {kinds.count('layout')} layout pieces, black field, dividers {off:.0f} -> {on:.0f} on the beat – {res['seconds']} s")
+
+            # Pictures bypass clip zoom/hue and cover dividers, but subsequent effects still affect them.
+            picture_layout = dict(next(p for p in sp_plan["pieces"] if p["kind"] == "layout"), frames=30,
+                                  pics=[pic("flash", 10, 30, 10, 30)],
+                                  fx={"at": 0, "zoom": [1.2] * 30, "hue": [90] * 30, "glow": [0], "invert": [[20, 25]]})
+            order_plan = dict(sp_plan, totalFrames=30, clipAudio=False, audio=None, pieces=[picture_layout])
+            hb.render_plan(order_plan, FFMPEG, tmp / "picture-order.mp4", cache, tmp / "picture-order-work")
+            check_output(tmp / "picture-order.mp4", 30, expect_audio=False)
+            plain = full_frame(tmp / "picture-order.mp4", 15)
+            for x, y in ((214, 100), (320, 180)):
+                rgb = plain[(y * 640 + x) * 3:(y * 640 + x) * 3 + 3]
+                assert rgb[0] > 220 and rgb[1] < 30 and rgb[2] < 30, list(rgb)
+            negative = frame_rgb(tmp / "picture-order.mp4", 22)
+            assert negative[0] < 30 and min(negative[1:]) > 220, negative
+            print("ok  picture order: no clip hue/zoom, no divider during flash, later invert applies")
 
             sdir = tmp / "script-split"
             sdir.mkdir()

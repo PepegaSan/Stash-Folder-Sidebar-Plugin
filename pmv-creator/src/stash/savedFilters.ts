@@ -145,6 +145,7 @@ export function convertSavedFilter(obj: unknown): { filter: Record<string, unkno
       g = undefined;
     }
     if (g === undefined || (g && typeof g === "object" && (g as { value?: unknown }).value === null)) skipped.push(key);
+    else if (key === "folder") filter.files_filter = { ...(filter.files_filter as Record<string, unknown> ?? {}), parent_folder: g };
     else filter[key] = g;
   }
   return { filter, skipped };

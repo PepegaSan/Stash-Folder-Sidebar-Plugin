@@ -8,6 +8,8 @@
 import { type EffectFrame, type EffectTimeline, ECHO_ZOOM, FX_FONT, GLITCH_SHIFT, GLITCH_STRIPES, REF_W, TEXT_FADE_AT, TEXT_SECONDS, TUNNEL_SIZES, effectFrame, fxHash } from "../../fx/timeline";
 import { type LayoutKind, type SplitDir, dividerRects, fitInField, layoutFields } from "../../model/layouts";
 import type { ColorGrade } from "../../model/look";
+import { PictureIndex, overlayAlpha, resolvePictureFit, type ImageMedia, type PictureSpan } from "../../model/pictures";
+import type { ImageCache } from "./images";
 import { clamp } from "../../timeline/time";
 import type { PreviewLayer, PreviewView, SlotLook } from "./engine";
 
@@ -37,6 +39,14 @@ export interface EffectsAt {
   t: number;
 }
 
+export interface PicturesAt {
+  index: PictureIndex;
+  images: Record<string, ImageMedia>;
+  cache: ImageCache;
+  frame: number;
+  aspect: number;
+}
+
 export class Compositor {
   private g: CanvasRenderingContext2D | null;
   private backdrop: HTMLCanvasElement | null = null;
@@ -52,19 +62,22 @@ export class Compositor {
     this.g = canvas.getContext("2d", { alpha: false });
   }
 
-  draw(view: PreviewView, grade: ColorGrade | null, effects: EffectsAt | null = null): void {
+  draw(view: PreviewView, grade: ColorGrade | null, effects: EffectsAt | null = null, pictures: PicturesAt | null = null): void {
     const g = this.g;
     if (!g) return;
     const W = this.canvas.width;
     const H = this.canvas.height;
     const fx = effects ? effectFrame(effects.tl, effects.t) : null;
+    const flash = pictures?.index.flashAt(pictures.frame);
+    const overlay = pictures?.index.overlayAt(pictures.frame);
+    const gradeAfterPictures = !!(flash || overlay);
     g.save();
     g.fillStyle = "#000";
     g.fillRect(0, 0, W, H);
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = "high";
     // the colour rush turns the clips' colours, before the look (like FFmpeg's hue before the colour matrix)
-    const colour = [fx?.hue != null ? `hue-rotate(${Math.round((fx.hue % 360) * 100) / 100}deg) saturate(1.3)` : "", grade?.css ?? ""].join(" ").trim();
+    const colour = [fx?.hue != null ? `hue-rotate(${Math.round((fx.hue % 360) * 100) / 100}deg) saturate(1.3)` : "", gradeAfterPictures ? "" : grade?.css ?? ""].join(" ").trim();
     g.save();
     // zoom pulse and shaking move the whole picture (FFmpeg: zoompan after the transition) – in a split screen each field's
     if (fx && !view.layout && (fx.zoom !== 1 || fx.dx || fx.dy)) {
@@ -104,9 +117,34 @@ export class Compositor {
       g.fillRect(0, 0, W, H);
       g.globalAlpha = 1;
     }
+    if (pictures) {
+      if (overlay) this.drawPicture(g, overlay, pictures, W, H, "");
+      if (flash) this.drawPicture(g, flash, pictures, W, H, "");
+    }
+    if (gradeAfterPictures && grade?.css) {
+      const merged = this.snapshot("picture-grade", W, H);
+      g.filter = grade.css;
+      g.drawImage(merged, 0, 0);
+      g.filter = "none";
+    }
     if (grade) this.drawGrade(g, grade, W, H);
-    if (view.layout) this.drawDividers(g, view.layout, W, H, fx?.lines ?? 0);
+    if (view.layout && !flash) this.drawDividers(g, view.layout, W, H, fx?.lines ?? 0);
     if (fx && effects) this.drawEffects(g, fx, effects.tl, W, H);
+    g.restore();
+  }
+
+  private drawPicture(g: CanvasRenderingContext2D, span: PictureSpan, pics: PicturesAt, W: number, H: number, colour: string): void {
+    const image = pics.cache.get(span.imageId);
+    if (!image) return;
+    const fit = resolvePictureFit(span.clip.fit, pics.images[span.imageId], pics.aspect);
+    const flash = span.clip.kind === "flash";
+    g.save();
+    g.globalAlpha = flash ? 1 : overlayAlpha(span, pics.frame, pics.index.fps);
+    if (flash) { g.filter = "none"; g.fillStyle = "#000"; g.fillRect(0, 0, W, H); }
+    if (flash && fit === "contain") this.drawBackdrop(g, image, 0, 0, W, H, colour);
+    g.filter = colour || "none";
+    const scale = fit === "cover" ? Math.max(W / image.width, H / image.height) : Math.min(W / image.width, H / image.height);
+    g.drawImage(image, (W - image.width * scale) / 2, (H - image.height * scale) / 2, image.width * scale, image.height * scale);
     g.restore();
   }
 
@@ -150,7 +188,9 @@ export class Compositor {
   }
 
   /** The surroundings of a clip that fits in: a blurred, slightly darker copy that fills the rectangle (x, y, w, h). */
-  private drawBackdrop(g: CanvasRenderingContext2D, v: HTMLVideoElement, X: number, Y: number, W: number, H: number, colour: string): void {
+  private drawBackdrop(g: CanvasRenderingContext2D, v: HTMLVideoElement | ImageBitmap, X: number, Y: number, W: number, H: number, colour: string): void {
+    const iw = "videoWidth" in v ? v.videoWidth : v.width;
+    const ih = "videoHeight" in v ? v.videoHeight : v.height;
     const w = BACKDROP_W;
     const h = Math.max(2, Math.round((BACKDROP_W * H) / W));
     const c = (this.backdrop ??= document.createElement("canvas"));
@@ -160,11 +200,12 @@ export class Compositor {
     }
     const b = c.getContext("2d");
     if (!b) return;
-    const s = Math.max(w / v.videoWidth, h / v.videoHeight);
+    const s = Math.max(w / iw, h / ih);
     // as blurred as the render's copy: a box blur of a 24th of the short side, twice (σ ≈ 3.4 % of that side) –
     // a narrow field of a split screen gets as much as the whole picture
     b.filter = `blur(${((0.034 * Math.min(W, H) * w) / W).toFixed(2)}px)`;
-    b.drawImage(v, (w - v.videoWidth * s) / 2, (h - v.videoHeight * s) / 2, v.videoWidth * s, v.videoHeight * s);
+    b.clearRect(0, 0, w, h);
+    b.drawImage(v, (w - iw * s) / 2, (h - ih * s) / 2, iw * s, ih * s);
     g.filter = `brightness(0.85) ${colour}`.trim();
     // a little larger than the frame: the blur fades out at the copy's edges
     g.drawImage(c, X - W * 0.04, Y - H * 0.04, W * 1.08, H * 1.08);

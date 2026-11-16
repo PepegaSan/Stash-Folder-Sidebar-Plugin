@@ -6,6 +6,16 @@ Deterministischer PMV-Editor direkt in [Stash](https://github.com/stashapp/stash
 
 Architektur, Datenmodell und Render-Pipeline: **[docs/KONZEPT.md](docs/KONZEPT.md)** · Projektformat: [schema/pmv-project.schema.json](schema/pmv-project.schema.json) · Erstnutzer-Test in echtem Stash 0.31: [docs/TESTBERICHT.md](docs/TESTBERICHT.md) · Änderungen: [CHANGELOG.md](CHANGELOG.md)
 
+## Bilder und Stash UI in 0.9.25
+
+Bild-Blitze und transparente Bild-Overlays aus der Stash-Bibliothek werden als editierbare Blöcke gespeichert. Im Generator unter **Bilder** aktivieren: in der einfachen Ansicht aufklappbar, in **Advanced** mit allen Optionen. Die Auswahl umfasst Tags, ausgeschlossene Tags, Performer und Bildformat; sie kann der Clip-Auswahl folgen. Blitzrate, Einzelbild/Serie, Länge und Wahrscheinlichkeit sind einstellbar, auf Wunsch energieabhängig. Overlays können eine eigene Bildauswahl verwenden und starten auf Taktanfängen.
+
+Die neue Spur **▣ Bilder** liegt unter den Split-Screens. **Hinzufügen** setzt einen Blitz von einem Beat an die Abspielposition. Ziehen verschiebt einen Block, seine Ränder trimmen ihn. Der Inspector bietet Art, Deckkraft, Bilddauer, Einpassung, Bildanzahl und **Andere Bilder**. Manuell bearbeitete Blöcke bleiben beim nächsten Generatorlauf erhalten. Bilder sind standardmäßig aus; **Super simple** aktiviert sie nicht.
+
+Vorschau, Schnellaufnahme und FFmpeg verwenden dieselben framequantisierten Bildspannen. Overlays blenden je 0,15 Sekunden ein und aus, Blitze verdecken die Split-Screen-Trennlinien. Für PC-Render mit Bildern ist Helper **0.9.25** erforderlich. **EDL und OTIO lassen Bild-Blöcke aus**; die Projektdatei speichert sie einschließlich der verwendeten Bilddateien als Metadaten-Snapshot.
+
+Die Suche und die Generatorquellen berücksichtigen versteckte Ordner aus Stash UI. Direkte Szenen-IDs bleiben ungefiltert, damit vorhandene Projekte weiterhin funktionieren. Gespeicherte Ordnerfilter werden korrekt auf die Elternordner der Dateien angewendet. Ein beschrifteter Button in der Playersteuerung von Stash UI öffnet die Szene an der aktuellen Stelle im Editor.
+
 ## Meine Clips
 
 **Meine Clips** ist die gespeicherte Auswahl des geöffneten PMV-Projekts. Die Suche

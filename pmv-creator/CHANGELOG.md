@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.25 (2026-11-16)
+
+- Bild-Blitz und Bild-Overlay aus dem PMV Generator 2.38/2.39 als editierbare, deterministische Timeline-Blöcke: Einzelbilder, Serien, energieabhängige Bildrate und Wahrscheinlichkeit, eigene Tags/Performer und gemeinsame Auswahl mit Clips. Standardmäßig ausgeschaltet; in „Super simple“ bleiben Bilder aus.
+- Neue Spur „▣ Bilder“ und Inspector mit Verschieben, Trimmen, Deckkraft, Bilddauer, Einpassung und „Andere Bilder“. Manuell bearbeitete Blöcke bleiben bei erneutem Generieren erhalten.
+- Vorschau, Schnellaufnahme und FFmpeg verwenden dieselben framequantisierten Bildspannen. Overlays blenden je 0,15 s ein und aus; ein Bild-Blitz verdeckt Split-Screen-Trennlinien. Der PC-Helper benötigt für Bilder Version 0.9.25.
+- Stash-UI-Ordnerausblendung gilt für Such- und Generatorabfragen. Explizit geladene Szenen-IDs bleiben erreichbar. Gespeicherte Ordnerfilter werden über `files_filter.parent_folder` übertragen.
+- Sichtbar beschrifteter Einstieg in `player.controls` von Stash UI öffnet die Szene an der aktuellen Position im Editor.
+- Windows: Plugin-Eingaben und Backend-Ausgaben verwenden ausdrücklich UTF-8, damit Umlaute in Projektnamen und Logtexten erhalten bleiben.
+- EDL und OTIO übertragen weiterhin den Videoschnitt; Bild-Blöcke sind darin nicht enthalten. Projektdateien behalten Bilder und Bild-Snapshots.
+- Abgleich mit `anonym88312/stash-pmv-plugins` bis Commit `0a0541ff80207602e623b1470ef92d069ffeaeeb`.
+
 ## 0.9.24 (2026-11-05)
 
 - **Search in My clips**: a search field filters the open project's saved selection by clip label, video title, file path, scene ID, tags, performers and studio. All words must match and case is ignored; saved titles, paths and clip tags work without live scene data. The list names its project and shows how many clips match, and switching projects resets the search.

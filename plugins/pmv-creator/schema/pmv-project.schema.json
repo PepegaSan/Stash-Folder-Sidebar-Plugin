@@ -16,6 +16,8 @@
 
     "output": { "$ref": "#/$defs/output" },
     "effects": { "$ref": "#/$defs/effects" },
+    "pictures": { "type": "array", "items": { "$ref": "#/$defs/picture" } },
+    "images": { "type": "object", "additionalProperties": { "$ref": "#/$defs/image" } },
     "layouts": {
       "description": "Split-Screens: Bereiche der Timeline, in denen mehrere Clips gleichzeitig zu sehen sind. Feld-Gruppe 0 zeigt die unterste Spur (V1), Gruppe 1 die darüber usw.",
       "type": "array",
@@ -96,6 +98,29 @@
   },
 
   "$defs": {
+    "picture": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "start", "duration", "kind", "images", "step", "opacity", "fit"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "start": { "type": "number", "minimum": 0 },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "kind": { "enum": ["flash", "overlay"] },
+        "images": { "type": "array", "minItems": 1, "maxItems": 128, "items": { "type": "string", "minLength": 1 } },
+        "step": { "type": "number", "exclusiveMinimum": 0 },
+        "opacity": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+        "fit": { "enum": ["auto", "contain", "cover"] },
+        "auto": { "type": "boolean" }
+      }
+    },
+    "image": {
+      "type": "object", "additionalProperties": false,
+      "required": ["imageId", "path", "title", "width", "height"],
+      "properties": {
+        "imageId": { "type": "string" }, "path": { "type": "string" }, "title": { "type": "string" },
+        "width": { "type": "number", "minimum": 0 }, "height": { "type": "number", "minimum": 0 }
+      }
+    },
     "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
     "stashId": { "type": "string", "pattern": "^[0-9]+$" },
     "seconds": { "type": "number", "minimum": 0 },

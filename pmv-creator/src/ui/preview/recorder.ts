@@ -12,6 +12,8 @@ import type { StashScene } from "../../stash/types";
 import type { Transport } from "../../state/transport";
 import { flattenTimeline, resolveTransitions } from "../../timeline/flatten";
 import { Compositor } from "./compositor";
+import { PictureIndex } from "../../model/pictures";
+import { ImageCache } from "./images";
 import { PREVIEW_SLOTS, PreviewEngine } from "./engine";
 import { captureElement, mediaAudioContext } from "./audio";
 
@@ -61,6 +63,10 @@ export async function recordSequence(project: PmvProject, scenes: Record<string,
   const mime = MIMES.find((m) => MediaRecorder.isTypeSupported(m))!;
   const ctx = mediaAudioContext();
   if (!ctx) throw new Error("Web Audio is unavailable");
+  const cache = new ImageCache();
+  const index = new PictureIndex(project.pictures, fps);
+  try { await cache.preload(project.pictures.flatMap((p) => p.images), signal); }
+  catch (e) { cache.dispose(); throw signal?.aborted ? new RecordCancelled() : e; }
   await ctx.resume();
   const dest = ctx.createMediaStreamDestination();
 
@@ -95,7 +101,8 @@ export async function recordSequence(project: PmvProject, scenes: Record<string,
   const chunks: Blob[] = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
 
-  const draw = (t: number) => compositor.draw(engine.view, grade, fx ? { tl: fx, t } : null);
+  const draw = (t: number) => compositor.draw(engine.view, grade, fx ? { tl: fx, t } : null,
+    { index, images: project.images, cache, aspect: width / height, frame: Math.floor(t * fps + 1e-6) });
 
   const cleanup = () => {
     transport.pause();
@@ -108,6 +115,7 @@ export async function recordSequence(project: PmvProject, scenes: Record<string,
     });
     stream.getTracks().forEach((tr) => tr.stop());
     engine.dispose();
+    cache.dispose();
     host.remove();
   };
 

@@ -37,7 +37,10 @@ interface StashUI {
 interface SlotCtx {
   kind?: string;
   id?: string | number;
-  item?: { name?: string };
+  item?: { name?: string; id?: string | number };
+  scene?: { id?: string | number };
+  video?: HTMLVideoElement;
+  signal?: AbortSignal;
   time?: () => number;
   ids?: () => Array<string | number>;
 }
@@ -90,14 +93,25 @@ export default function setup(stashui: StashUI): void {
     return b;
   };
   const sceneAt = (ctx: SlotCtx) => {
-    const t = ctx.time?.() ?? 0;
-    open({ scenes: String(ctx.id), t: (Math.round(t * 10) / 10).toString() });
+    const id = ctx.id ?? ctx.scene?.id ?? ctx.item?.id;
+    if (id == null) return;
+    const time = ctx.time?.() ?? ctx.video?.currentTime ?? 0;
+    open({ scenes: String(id), t: (Math.round((Number.isFinite(time) ? Math.max(0, time) : 0) * 10) / 10).toString() });
   };
 
   // player: gear menu + info bar section – the scene opens in the editor at the current time
   // Stash UI's own language choice wins here; it is read on each mount, so a later switch is picked up
   const lang = () => setLang(readStashUiLang());
   const label = () => (lang(), t("Open in PMV Creator"));
+  if (stashui.has("slot:player.controls")) {
+    stashui.addSlot("player.controls", { id: "pmv", title: "PMV Creator", mount(el, ctx) {
+      const b = button(label(), () => sceneAt(ctx), "kb-btn is-ghost");
+      el.appendChild(b);
+      const cleanup = () => { b.onclick = null; b.remove(); };
+      ctx.signal?.addEventListener("abort", cleanup, { once: true });
+      return () => { ctx.signal?.removeEventListener("abort", cleanup); cleanup(); };
+    } });
+  }
   if (stashui.has("slot:scene.menu")) {
     stashui.addSlot("scene.menu", { id: "pmv", title: "PMV Creator", mount: (el, ctx) => void el.appendChild(button(label(), () => sceneAt(ctx), "kb-btn is-ghost")) });
   }

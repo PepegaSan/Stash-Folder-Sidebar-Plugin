@@ -31,17 +31,19 @@ export const HELPER_FOR_LOOKS = "0.9.5";
 export const HELPER_FOR_SPLIT = "0.9.6";
 /** … and from this one it renders with FFmpeg 8, whose builds no longer know -filter_complex_script. */
 export const HELPER_FOR_FFMPEG8 = "0.9.7";
+export const HELPER_FOR_PICTURES = "0.9.25";
 
 /** What a render needs from the helper: the version, and which features – so the notice names what the connected one misses. */
 export interface HelperNeed {
   version: string;
   split: boolean;
   looks: boolean;
+  pictures?: boolean;
 }
 
 /** Every render needs the FFmpeg 8 fix, so the newest requirement is always the version; the flags pick the message. */
-export function helperFor(o: { split: boolean; looks: boolean }): HelperNeed {
-  return { version: HELPER_FOR_FFMPEG8, split: o.split, looks: o.looks };
+export function helperFor(o: { split: boolean; looks: boolean; pictures?: boolean }): HelperNeed {
+  return { version: o.pictures ? HELPER_FOR_PICTURES : HELPER_FOR_FFMPEG8, ...o };
 }
 
 /** a < b for dotted version numbers; an unknown version counts as old. */
@@ -282,7 +284,9 @@ function OutdatedHelper({ version, needs }: { version?: string; needs: HelperNee
   return (
     <div className="pmv-error">
       ⚠{" "}
-      {needs.looks && olderVersion(version, HELPER_FOR_LOOKS)
+      {needs.pictures && olderVersion(version, HELPER_FOR_PICTURES)
+        ? t("The helper on this PC ({version}) cannot render pictures yet. Download it again, close the old window and start the new file:", v)
+        : needs.looks && olderVersion(version, HELPER_FOR_LOOKS)
         ? t("The helper on this PC ({version}) renders without the colour look and the effects. Download it again, close the old window and start the new file:", v)
         : needs.split && olderVersion(version, HELPER_FOR_SPLIT)
           ? t("The helper on this PC ({version}) can't render split screens yet. Download it again, close the old window and start the new file:", v)

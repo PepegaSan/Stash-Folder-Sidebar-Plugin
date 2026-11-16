@@ -17,6 +17,8 @@ import type { ClipOptions, MaterialItem, Shape } from "./material";
 import { type Rhythm, beatFit } from "./motion";
 import { type CutOptions, type EnergyFn, analyzeBeats, assignStages, planCuts } from "./rhythm";
 import { templateShift, templateSlots } from "./template";
+import { type PictureSettings, pictureSettings, planPictures } from "./pictures";
+import { type PictureClip, type ImageMedia, cleanPictures, pictureEnd } from "../model/pictures";
 
 export type Mood = "classic" | "maximal" | "hypno" | "clean" | "custom";
 export type RangeMode = "song" | "playhead" | "bars";
@@ -35,6 +37,7 @@ export interface SelectOptions {
 }
 
 export interface StyleOptions {
+  pictures: PictureSettings;
   speed: number;
   speedRamps: boolean;
   /** On which cuts a transition goes … */
@@ -155,7 +158,7 @@ export function defaultSettings(trackId: string): GeneratorSettings {
     },
     select: { order: "shuffle", offset: "random", variety: true, variance: 100, followTimeline: false, paceMatch: false, beatSync: false },
     cut: { mode: "auto", pace: "normal", every: 2, pattern: [4, 2, 2], onGrid: true, minBeats: 0, maxBeats: 0 },
-    style: { speed: 1, speedRamps: false, transitionOn: "none", transitionType: "fade", flashDrops: true, fx: moodEffects("classic"), layouts: MOODS.classic.style.layouts, split: "cols", layoutShape: {} },
+    style: { pictures: pictureSettings(), speed: 1, speedRamps: false, transitionOn: "none", transitionType: "fade", flashDrops: true, fx: moodEffects("classic"), layouts: MOODS.classic.style.layouts, split: "cols", layoutShape: {} },
     target: { range: "song", bars: 16, trackId, replaceTrack: false, addToBin: true },
   };
 }
@@ -181,6 +184,8 @@ export function generationRange(p: PmvProject, target: TargetOptions, playhead: 
 }
 
 export interface GenerationResult {
+  pictures?: PictureClip[];
+  images?: ImageMedia[];
   /** The track of the clips – with split screens the bottom one (V1: full screen and the first field). */
   trackId: string;
   from: number;
@@ -208,6 +213,7 @@ export interface GenerationStats {
 }
 
 export interface BuildInput {
+  pictures?: { main: ImageMedia[]; overlay: ImageMedia[] };
   pools: MaterialItem[][];
   sources: SourceMedia[];
   energy?: EnergyFn;
@@ -320,6 +326,9 @@ function* generationSteps(p: PmvProject, s: GeneratorSettings, range: { from: nu
       sources: input.sources.filter((x) => scenes.has(x.sceneId)),
       seed: s.seed,
       settings: s,
+      pictures: planPictures(beats, pictureSettings(st.pictures), s.seed, { main: (input.pictures?.main ?? []).map((x) => x.imageId), overlay: (input.pictures?.overlay ?? []).map((x) => x.imageId) }, range.to, beatLen,
+        st.pictures?.picFitSame ? p.output.fit === "cover" ? "cover" : "contain" : st.pictures?.picFit ?? "auto"),
+      images: [...new Map([...(input.pictures?.main ?? []), ...(input.pictures?.overlay ?? [])].map((x) => [x.imageId, x])).values()],
     },
     stats: { clips: filled.flat().length, scenes: scenes.size, candidates: all.length, drops: beats.filter((b) => b.drop).length, stages: pools.length },
   };
@@ -413,5 +422,9 @@ export function applyGeneration(p: PmvProject, r: GenerationResult): PmvProject 
     ranges = cleanLayouts([...ranges, ...layouts]);
   }
   const effects = r.settings.style.fx ? { ...DEFAULT_EFFECTS, ...r.settings.style.fx } : p.effects;
-  return { ...q, sources, bin, tracks, layouts: ranges, effects, generator: { settings: r.settings, from: r.from, to: r.to } };
+  const kept = p.pictures.filter((x) => !x.auto || pictureEnd(x) <= r.from || x.start >= r.to);
+  const fresh = (r.pictures ?? []).filter((x) => !kept.some((m) => !m.auto && m.kind === x.kind && m.start < pictureEnd(x) && pictureEnd(m) > x.start));
+  const pictures = cleanPictures([...kept, ...fresh]);
+  const images = { ...p.images, ...Object.fromEntries((r.images ?? []).map((x) => [x.imageId, x])) };
+  return { ...q, sources, bin, tracks, layouts: ranges, pictures, images, effects, generator: { settings: r.settings, from: r.from, to: r.to } };
 }

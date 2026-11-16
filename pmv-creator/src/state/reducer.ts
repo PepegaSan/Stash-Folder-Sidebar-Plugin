@@ -12,6 +12,7 @@ import { type MaterialChange, applyMaterial } from "../generator/reroll";
 import { readAdvanced, readSuperSimple, readWaveforms } from "./prefs";
 import type { EffectSettings } from "../model/effects";
 import type { LayoutRange } from "../model/layouts";
+import { cleanPictures, carvePictures, pictureEnd, type PictureClip, type ImageMedia } from "../model/pictures";
 import type { AudioTrack, BeatGrid, Clip, CutTemplate, Exclusion, OutputSettings, PmvProject, Snippet, SourceMedia, TimelineMarker, Track, Transition } from "../model/project";
 import {
   type ClipPatch,
@@ -84,6 +85,9 @@ export type EditAction =
   /** Add or change a split screen range (the same id = the same range). */
   | { type: "layout/put"; layout: LayoutRange }
   | { type: "layout/remove"; layoutId: string }
+  | { type: "picture/put"; picture: PictureClip; images?: ImageMedia[] }
+  | { type: "picture/remove"; pictureId: string }
+  | { type: "picture/images"; pictureId: string; images: string[]; media: ImageMedia[] }
   | { type: "project/rename"; name: string }
   | { type: "marker/add"; marker: TimelineMarker }
   | { type: "marker/remove"; markerId: string }
@@ -96,14 +100,14 @@ const addSources = (p: PmvProject, sources: SourceMedia[]): PmvProject =>
 
 export function canClearTimeline(p: PmvProject): boolean {
   return !p.tracks.some((tr) => tr.locked && tr.clips.length) &&
-    (p.markers.length > 0 || p.layouts.length > 0 || p.tracks.some((tr) => tr.clips.length > 0));
+    (p.markers.length > 0 || p.layouts.length > 0 || p.pictures.length > 0 || p.tracks.some((tr) => tr.clips.length > 0));
 }
 
 export function applyEdit(p: PmvProject, a: EditAction): PmvProject {
   switch (a.type) {
     case "timeline/clear":
       return canClearTimeline(p)
-        ? { ...p, tracks: p.tracks.map((tr) => tr.clips.length ? { ...tr, clips: [] } : tr), layouts: [], markers: [] }
+        ? { ...p, tracks: p.tracks.map((tr) => tr.clips.length ? { ...tr, clips: [] } : tr), layouts: [], pictures: [], markers: [] }
         : p;
     case "clip/insert":
       return insertClip(a.sources ? addSources(p, a.sources) : p, a.trackId, a.clip, a.mode);
@@ -214,6 +218,17 @@ export function applyEdit(p: PmvProject, a: EditAction): PmvProject {
       return putLayout(p, a.layout);
     case "layout/remove":
       return { ...p, layouts: p.layouts.filter((x) => x.id !== a.layoutId) };
+    case "picture/put": {
+      const picture = cleanPictures([{ ...a.picture, auto: false }])[0];
+      if (!picture) return p;
+      return { ...p, pictures: cleanPictures([...carvePictures(p.pictures.filter((x) => x.id !== picture.id), picture.kind, picture.start, pictureEnd(picture)), picture]),
+        images: { ...p.images, ...Object.fromEntries((a.images ?? []).map((x) => [x.imageId, x])) } };
+    }
+    case "picture/remove":
+      return { ...p, pictures: p.pictures.filter((x) => x.id !== a.pictureId) };
+    case "picture/images":
+      return { ...p, pictures: cleanPictures(p.pictures.map((x) => x.id === a.pictureId ? { ...x, images: a.images, auto: false } : x)),
+        images: { ...p.images, ...Object.fromEntries(a.media.map((x) => [x.imageId, x])) } };
     case "project/rename":
       return { ...p, name: a.name };
     case "marker/add":
@@ -244,6 +259,10 @@ function coalesceKey(a: EditAction): string | null {
       return a.type;
     case "layout/put":
       return `${a.type}:${a.layout.id}`;
+    case "picture/put":
+      return `${a.type}:${a.picture.id}`;
+    case "picture/images":
+      return `${a.type}:${a.pictureId}`;
     default:
       return null;
   }
@@ -256,6 +275,7 @@ export interface UiState {
   selectedClipId: string | null;
   /** The split screen range selected on the timeline (the inspector shows it). */
   selectedLayoutId: string | null;
+  selectedPictureId: string | null;
   selectedSnippetId: string | null;
   activeSceneId: string | null;
   /** Source time the scene drill-down jumps to when it opens. */
@@ -317,6 +337,7 @@ const COALESCE_MS = 1000;
 export const DEFAULT_UI: UiState = {
   selectedClipId: null,
   selectedLayoutId: null,
+  selectedPictureId: null,
   selectedSnippetId: null,
   activeSceneId: null,
   activeSceneSeek: 0,
@@ -349,9 +370,10 @@ function fixSelection(ui: UiState, p: PmvProject): UiState {
   const clipOk = !ui.selectedClipId || !!findClip(p, ui.selectedClipId);
   const snipOk = !ui.selectedSnippetId || p.bin.some((s) => s.id === ui.selectedSnippetId);
   const layoutOk = !ui.selectedLayoutId || p.layouts.some((x) => x.id === ui.selectedLayoutId);
-  return clipOk && snipOk && layoutOk
+  const pictureOk = !ui.selectedPictureId || p.pictures.some((x) => x.id === ui.selectedPictureId);
+  return clipOk && snipOk && layoutOk && pictureOk
     ? ui
-    : { ...ui, selectedClipId: clipOk ? ui.selectedClipId : null, selectedSnippetId: snipOk ? ui.selectedSnippetId : null, selectedLayoutId: layoutOk ? ui.selectedLayoutId : null };
+    : { ...ui, selectedPictureId: pictureOk ? ui.selectedPictureId : null, selectedClipId: clipOk ? ui.selectedClipId : null, selectedSnippetId: snipOk ? ui.selectedSnippetId : null, selectedLayoutId: layoutOk ? ui.selectedLayoutId : null };
 }
 
 export function editorReducer(state: EditorState, action: Action, now: number = Date.now()): EditorState {
@@ -367,12 +389,13 @@ export function editorReducer(state: EditorState, action: Action, now: number = 
       return { ...state, past: [...state.past, state.present], present, future, lastEdit: null, ui: fixSelection(state.ui, present) };
     }
     case "project/load":
-      return initialEditorState(action.project, { ...state.ui, selectedClipId: null, selectedLayoutId: null, selectedSnippetId: null, activeSceneId: null, swapFrom: null, clipTask: null, clipPreset: null, sceneOut: null, saveState: "saved" });
+      return initialEditorState(action.project, { ...state.ui, selectedClipId: null, selectedLayoutId: null, selectedPictureId: null, selectedSnippetId: null, activeSceneId: null, swapFrom: null, clipTask: null, clipPreset: null, sceneOut: null, saveState: "saved" });
     case "ui": {
       const ui = { ...state.ui, ...action.patch };
-      // a clip or a split screen is selected, never both (Del takes away what is selected)
-      if (action.patch.selectedClipId && !("selectedLayoutId" in action.patch)) ui.selectedLayoutId = null;
-      if (action.patch.selectedLayoutId && !("selectedClipId" in action.patch)) ui.selectedClipId = null;
+      // Selection is exclusive, so Delete always removes the visible inspector's object.
+      if (action.patch.selectedPictureId) { ui.selectedClipId = null; ui.selectedLayoutId = null; }
+      else if (action.patch.selectedLayoutId) { ui.selectedClipId = null; ui.selectedPictureId = null; }
+      else if (action.patch.selectedClipId) { ui.selectedLayoutId = null; ui.selectedPictureId = null; }
       // opening a scene (from anywhere) shows it in the main player
       if (action.patch.activeSceneId) {
         ui.sceneInPlayer = action.patch.sceneInPlayer ?? true;

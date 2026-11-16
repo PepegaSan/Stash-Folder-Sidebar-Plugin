@@ -23,6 +23,8 @@ import { useEditor } from "../../state/store";
 import { LookFields, More, NumField, RefPicker, Seg, VolumeSlider, transitionLabel } from "../common";
 import { EffectFields, effectSummary } from "../EffectFields";
 import { GeneratorLayouts } from "../LayoutFields";
+import { GeneratorPictures } from "../PictureFields";
+import { pictureSettings } from "../../generator/pictures";
 import { CutTemplateBox } from "./CutTemplateBox";
 import { type RunOutcome, runGenerator } from "./run";
 import { SavedFilterPick } from "./SavedFilterPick";
@@ -43,7 +45,7 @@ export function loadSaved(fallbackTrack: string, trackIds: string[]): GeneratorS
       clips: normalizeMaterialOptions({ ...base.clips, ...s.clips }),
       select: { ...base.select, ...s.select },
       cut: { ...base.cut, ...s.cut },
-      style: { ...base.style, ...upgradeStyle(s.style), fx: savedEffects(s), layouts: savedLayouts(s) },
+      style: { ...base.style, ...upgradeStyle(s.style), fx: savedEffects(s), layouts: savedLayouts(s), pictures: pictureSettings(s.style?.pictures) },
       target: { ...base.target, ...s.target, trackId },
     };
   } catch {
@@ -68,7 +70,7 @@ export function withPreset(x: GeneratorSettings, ps: Partial<GeneratorSettings>)
     clips: normalizeMaterialOptions({ ...base.clips, ...ps.clips }),
     select: { ...base.select, ...ps.select },
     cut: { ...base.cut, ...ps.cut },
-    style: { ...base.style, ...upgradeStyle(ps.style), fx: savedEffects(ps), layouts: savedLayouts(ps) },
+    style: { ...base.style, ...upgradeStyle(ps.style), fx: savedEffects(ps), layouts: savedLayouts(ps), pictures: pictureSettings(ps.style?.pictures) },
   };
 }
 
@@ -387,6 +389,7 @@ export function GeneratorDialog() {
             </div>
             <div className="pmv-li-meta">{t("Changes the project's level for new clips immediately, even if you close the generator.")}</div>
             <More label={t("Effects: {list}", { list: effectSummary(s.style.fx) })}>{effects}</More>
+            <More label={t("Pictures")}><GeneratorPictures value={s.style.pictures} onChange={(pictures) => setStyle({ pictures })} advanced={false} /></More>
           </>
         )}
 
@@ -569,6 +572,8 @@ export function GeneratorDialog() {
                 {t("Split screens")}
               </div>
               {layoutPicker(true)}
+              <div className="pmv-gen-label">{t("Pictures")}</div>
+              <GeneratorPictures value={s.style.pictures} onChange={(pictures) => setStyle({ pictures })} advanced />
               <div className="pmv-gen-label" title={t("They go into the PMV with the clips – change them later in the inspector (nothing selected)")}>
                 {t("Effects")}
               </div>

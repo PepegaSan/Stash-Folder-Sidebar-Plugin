@@ -32,6 +32,7 @@ const until = async (check: () => boolean) => {
 
 describe("render watch", () => {
   let w: typeof import("../src/ui/renders");
+  let removeEvents = () => undefined as void;
   beforeEach(async () => {
     vi.resetModules();
     localStorage.clear();
@@ -39,10 +40,22 @@ describe("render watch", () => {
     results.clear();
     labels.length = 0;
     scenes.clear();
+    const windowEvents = vi.spyOn(window, "addEventListener");
+    const documentEvents = vi.spyOn(document, "addEventListener");
+    removeEvents = () => {
+      for (const [type, listener, options] of windowEvents.mock.calls) window.removeEventListener(type, listener, options);
+      for (const [type, listener, options] of documentEvents.mock.calls) document.removeEventListener(type, listener, options);
+    };
     w = await import("../src/ui/renders");
     w.setPollInterval(5);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    // resetModules does not dispose the old module's timers or event handlers.
+    localStorage.setItem("pmv-creator:renders", "[]");
+    removeEvents();
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    vi.restoreAllMocks();
+  });
 
   const start = (renderId: string, jobId: string, extra: Record<string, unknown> = {}) =>
     w.watchRender({ jobId, renderId, name: `PMV ${renderId}`, projectId: "p1", pc: null, label: { title: "T", details: "D", sceneIds: ["1"] }, ...extra });

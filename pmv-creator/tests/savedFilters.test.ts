@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { convertSavedFilter } from "../src/stash/savedFilters";
 
 describe("Stash saved filters -> SceneFilterType", () => {
+  it("places folders inside files_filter.parent_folder", () => {
+    expect(convertSavedFilter({ folder: { modifier: "INCLUDES", value: { items: [{ id: "7" }], depth: -1 } } }).filter)
+      .toEqual({ files_filter: { parent_folder: { value: ["7"], modifier: "INCLUDES", depth: -1 } } });
+  });
   it("turns the criteria of the interface into GraphQL criteria", () => {
     // as Stash 0.31's scene list saves them (object_filter)
     const { filter, skipped } = convertSavedFilter({
