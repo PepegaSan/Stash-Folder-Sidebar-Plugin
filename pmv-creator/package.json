@@ -3,7 +3,7 @@
   "version": "0.9.25",
   "private": true,
   "description": "Stash plugin: deterministic PMV editor (culling, beat-grid timeline, generator, FFmpeg render, EDL/OTIO export)",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "PepegaSan",
   "repository": {
     "type": "git",

@@ -1056,7 +1056,7 @@ Full manual, workflow, shortcuts, CLI and troubleshooting: [pmv-creator/README.m
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+This project is licensed under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE).
 
 ## Author
 

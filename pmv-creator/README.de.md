@@ -241,4 +241,4 @@ npm run release        # Build + release/pmv-creator-<version>.zip + index.yml (
 
 ## Lizenz
 
-[MIT](LICENSE). Die Wörter des Text-Effekts zeichnet die Schrift [Anton](https://github.com/googlefonts/AntonFont) (SIL Open Font License 1.1, siehe `plugin/assets/fonts/OFL.txt`).
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Die Wörter des Text-Effekts zeichnet die Schrift [Anton](https://github.com/googlefonts/AntonFont) (SIL Open Font License 1.1, siehe `plugin/assets/fonts/OFL.txt`).
