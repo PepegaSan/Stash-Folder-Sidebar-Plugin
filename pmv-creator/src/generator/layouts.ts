@@ -41,7 +41,7 @@ export interface LayoutStep {
  * for a fuller or calmer picture (in loud parts now and then for variety), at the latest a bar after 6 bars of a
  * changed mood. `minBeats` = the shortest clip, a layout stays at least that long. Starts with full screen if chosen.
  */
-export function planLayouts(beats: BeatInfo[], choice: LayoutChoice, seed: number, minBeats = 0): LayoutStep[] {
+export function planLayouts(beats: BeatInfo[], choice: LayoutChoice, seed: number, minBeats = 0, beatsPerBar = 4): LayoutStep[] {
   const kinds = LAYOUT_PICKS.filter((k) => choice[k]);
   if (!beats.length || !kinds.length) return [];
   const rnd = mulberry32(seed ^ 0x51ab3e5d);
@@ -49,7 +49,7 @@ export function planLayouts(beats: BeatInfo[], choice: LayoutChoice, seed: numbe
   const steps: LayoutStep[] = [{ t: beats[0].t, kind: current }];
   if (kinds.length < 2) return steps;
   let since = 0;
-  let hold = 8;
+  let hold = Math.max(2 * beatsPerBar, minBeats);
   const pick = (e: number, drop: boolean): LayoutPick => {
     let want = levelFor(e, drop);
     if (want === 3 && e > 0.8 && rnd() < 0.2) want = 4; // a 4-way now and then
@@ -65,13 +65,13 @@ export function planLayouts(beats: BeatInfo[], choice: LayoutChoice, seed: numbe
     since++;
     const want = levelFor(B.e, B.drop);
     const changed = levelOf(current) !== want && kinds.some((x) => levelOf(x) === want || want > 1);
-    const due = (B.phrase && since >= hold && (changed || (want >= 3 && rnd() < 0.6))) || (B.downbeat && changed && since >= 24);
+    const due = (B.phrase && since >= hold && (changed || (want >= 3 && rnd() < 0.6))) || (B.downbeat && changed && since >= Math.max(minBeats, 6 * beatsPerBar));
     if (!((B.drop && since >= minBeats) || due)) continue;
     current = pick(B.e, B.drop);
     steps.push({ t: B.t, kind: current });
     since = 0;
     // after a drop, move on after one bar (or the shortest clip, if that is longer)
-    hold = Math.max(B.drop ? 4 : 8, minBeats);
+    hold = Math.max(B.drop ? beatsPerBar : 2 * beatsPerBar, minBeats);
   }
   return steps;
 }

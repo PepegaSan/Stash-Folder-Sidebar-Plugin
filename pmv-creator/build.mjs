@@ -12,7 +12,7 @@ const outDir = path.resolve(outArg >= 0 && process.argv[outArg + 1] ? process.ar
 
 async function copyStatic() {
   await mkdir(outDir, { recursive: true });
-  await cp("plugin", outDir, { recursive: true });
+  await cp("plugin", outDir, { recursive: true, filter: (src) => path.basename(src) !== "__pycache__" && !src.endsWith(".pyc") });
   await cp("schema", path.join(outDir, "schema"), { recursive: true });
   // the editor offers the backend as render helper for a PC – ui.assets serves only assets/
   await mkdir(path.join(outDir, "assets", "helper"), { recursive: true });

@@ -276,6 +276,16 @@ describe("motion analysis (experimental modes)", () => {
   });
 });
 
+describe("tag stages in different meters", () => {
+  it("uses the last stage for exactly two bars after a drop in 3/4", () => {
+    const grid = { ...GRID, beatsPerBar: 3 };
+    const beats = analyzeBeats(grid, 0, 15, (t) => t < 3 ? 0.1 : 0.95);
+    const slots = planCuts(beats, grid, 0, 15, { ...defaultSettings("v").cut, mode: "fixed", every: 1 });
+    const stages = assignStages(slots, 2, 0.5, 3);
+    expect(slots.filter((s, i) => s.start < 10 && stages[i] === 1).map((s) => s.start)).toEqual([3, 3.5, 4, 4.5, 5, 5.5]);
+  });
+});
+
 describe("Stash filters (ported from Pepega's buildFilter)", () => {
   const base = (): ClipOptions => defaultSettings("t").clips;
   const ref = (id: string) => ({ id, name: id });

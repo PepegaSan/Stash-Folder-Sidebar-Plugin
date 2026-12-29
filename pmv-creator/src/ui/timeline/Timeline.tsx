@@ -485,7 +485,7 @@ export function Timeline() {
               {project.audio && (
                 <>
                   <div className="pmv-audio-region" style={{ left: project.audio.start * zoom, width: (audioEnd(project.audio) - project.audio.start) * zoom }} />
-                  <Waveform audio={project.audio} analysis={analysis} zoom={zoom} left={vp.left} width={vp.width} height={AUDIO_H} />
+                  <Waveform audio={project.audio} grid={project.beatGrid} analysis={analysis} zoom={zoom} left={vp.left} width={vp.width} height={AUDIO_H} />
                 </>
               )}
             </div>

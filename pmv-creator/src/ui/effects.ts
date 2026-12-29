@@ -50,7 +50,7 @@ export async function loadEffects(p: PmvProject): Promise<EffectTimeline | null>
   if (p.audio?.url) {
     try {
       const a = await getAudioAnalysis(p.audio.url);
-      energy = peaksEnergy(a.peaks, a.peaksPerSecond, p.audio);
+      energy = peaksEnergy(a.peaks, a.peaksPerSecond, p.audio, !p.effects.musical);
     } catch {
       /* the music can't be analysed: the beat effects still fire, drops need its loudness */
     }
@@ -67,10 +67,10 @@ export function useEffects(p: PmvProject): EffectTimeline | null {
   useEffect(() => {
     if (words) void loadFxFont().then(setFont);
   }, [words]);
-  const { effects, beatGrid, audio, output, tracks, layouts } = p;
+  const { effects, beatGrid, audio, output, tracks, layouts, pictures } = p;
   return useMemo(() => {
     if (!on) return null;
-    const energy = analysis && audio ? peaksEnergy(analysis.peaks, analysis.peaksPerSecond, audio) : undefined;
+    const energy = analysis && audio ? peaksEnergy(analysis.peaks, analysis.peaksPerSecond, audio, !effects.musical) : undefined;
     return effectTimeline(p, energy, words ? measure : undefined);
-  }, [on, effects, beatGrid, audio, output, tracks, layouts, analysis, font]);
+  }, [on, effects, beatGrid, audio, output, tracks, layouts, pictures, analysis, font]);
 }

@@ -1,20 +1,13 @@
 /** Adding music: upload or server path, analysis, and the beat grid straight away. Shared by the start panel and the inspector. */
 import { useState } from "react";
-import { type AudioAnalysis, detectTempo } from "../audio/analysis";
+import { detectSongGrid } from "../audio/analysis";
 import { t } from "../i18n";
 import { createAudioTrack } from "../model/project";
 import { type LibrarySong, type MediaResult, importAudio, uploadAudio } from "../stash/backend";
 import { useEditor } from "../state/store";
 import { getAudioAnalysis } from "./hooks";
 
-/** BPM and the grid offset of a song (from its first two minutes) placed at `start`; null when no tempo is found. */
-export function detectSongGrid(a: AudioAnalysis, start: number): { bpm: number; offset: number; confidence: number } | null {
-  const sr = a.sampleRate;
-  const est = detectTempo(a.mono.subarray(0, Math.min(a.mono.length, 120 * sr)), sr);
-  if (!est) return null;
-  const b = 60 / est.bpm;
-  return { bpm: est.bpm, offset: (((start + est.offset) % b) + b) % b, confidence: est.confidence };
-}
+export { detectSongGrid };
 
 export function useMusic() {
   const { state, dispatch, backend } = useEditor();
@@ -34,7 +27,7 @@ export function useMusic() {
     if (est) {
       dispatch({ type: "grid/update", patch: { bpm: est.bpm, offset: est.offset } });
       notes.push(t("{bpm} BPM detected", { bpm: est.bpm }) + (est.confidence < 1.5 ? ` ${t("(uncertain – try ×2/÷2)")}` : ""));
-    }
+    } else notes.push(t("No clear beat detected. Check the BPM or tap the beat."));
     if (probed && Math.abs(probed - a.duration) > 1) notes.push(t("The browser decoded {a} s of a {b} s file – the timeline uses {b} s; waveform and BPM come from the decoded part.", { a: a.duration.toFixed(1), b: probed.toFixed(1) }));
     setStatus(notes.length ? notes.join(" · ") : null);
   };

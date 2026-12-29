@@ -6,10 +6,11 @@
  * compositor and for the numbers the render plan hands to FFmpeg.
  */
 import { type EnergyFn, analyzeBeats } from "../generator/rhythm";
-import { anyEffect, effectWords } from "../model/effects";
+import { type EffectId, anyEffect, effectWords } from "../model/effects";
 import { cleanLayouts } from "../model/layouts";
+import { cleanPictures, pictureEnd } from "../model/pictures";
 import { type PmvProject, clipEnd, projectDuration } from "../model/project";
-import { type Segment, flattenTimeline } from "../timeline/flatten";
+import { type Segment, flattenTimeline, resolveTransitions, segmentIndexAt } from "../timeline/flatten";
 import { beatIndexAt, beatLength } from "../timeline/time";
 
 /** The PMV Generator's sizes are pixels of a picture 1280 wide. */
@@ -101,7 +102,8 @@ export function effectTimeline(p: PmvProject, energy?: EnergyFn, measure?: Measu
     return { t0, t1: Math.max(t0 + 1 / fps, snap(end)) };
   };
   const tl: EffectTimeline = { fps, aspect: width / height, pulses: [], shakes: [], stutters: [], strobes: [], rgb: [], glitches: [], inverts: [], tunnels: [], echoes: [], texts: [], hue: fx.hue ? [] : null, flashes: [], glow: null };
-  const beats = analyzeBeats(grid, 0, duration, energy);
+  // Old projects must reproduce the original energy normalisation and drop times on a later render.
+  const beats = analyzeBeats(grid, 0, duration, energy, !fx.musical);
   if (fx.lines) tl.glow = beats.map((B) => B.t);
   if (fx.flash) {
     // where a split screen begins or ends (back to full screen): white, pink on a drop
@@ -119,6 +121,7 @@ export function effectTimeline(p: PmvProject, energy?: EnergyFn, measure?: Measu
     }
   }
   const words = fx.text ? effectWords(fx.words) : [];
+  const accents = new Map<number, number>();
   const amount = Math.max(0, Math.min(1.5, fx.pulseAmount));
   // where a clip starts: the RGB split also tears on cuts in loud parts
   const segs = flattenTimeline(p);
@@ -137,18 +140,25 @@ export function effectTimeline(p: PmvProject, energy?: EnergyFn, measure?: Measu
     const f = Math.round(B.t * fps);
     const cut = cuts.has(f) || cuts.has(f - 1) || cuts.has(f + 1);
     const t = snap(B.t);
+    // Separate an actual attack from a sustained loud section. The latter gets space between downbeats.
+    const attack = fx.musical && k > 0 && (B.attack ?? e - beats[k - 1].e) >= 0.22;
+    if (fx.musical && energy) {
+      const priority = drop ? 6 : B.phrase ? 5 : attack ? 4 : bar ? 3 : cut ? 2 : 0;
+      if (priority) accents.set(f, priority);
+    }
     // a field cut in a loud part flashes a little – pink on the bar's "one"
     if (fx.flash && e > 0.5 && (fieldCuts.has(f) || fieldCuts.has(f - 1) || fieldCuts.has(f + 1)) && !tl.flashes.some((x) => Math.abs(x.t - t) < 1.5 / fps)) {
       tl.flashes.push({ t, a: 0.15 + 0.3 * e, color: bar ? [255, 62, 138] : [255, 255, 255] });
     }
 
     if (fx.zoom && amount > 0 && (drop || fx.pulseOn === "beat" || (fx.pulseOn === "2" && Math.round(B.pos) % 2 === 0) || (fx.pulseOn === "bar" && bar))) {
-      tl.pulses.push({ t: B.t, a: (0.03 + 0.07 * e + (drop ? 0.1 : 0)) * amount, ease: true });
+      const emphasis = !fx.musical || !energy || drop ? 1 : B.phrase || attack ? 0.95 : bar ? 0.8 : cut ? 0.6 : 0.4;
+      tl.pulses.push({ t: B.t, a: (0.03 + 0.07 * e + (drop ? 0.1 : 0)) * amount * emphasis, ease: true });
     }
     if (fx.shake && e > 0.7) tl.shakes.push({ ...span(B.t, B.t + 0.1 + 0.1 * e), amp: (6 + 16 * e) / REF_W });
-    if (fx.glitch && (drop || (e > 0.85 && bar))) tl.glitches.push(span(B.t, B.t + (drop ? 0.3 : 0.14)));
+    if (fx.glitch && (drop || (e > 0.85 && (bar || attack)))) tl.glitches.push(span(B.t, B.t + (drop ? 0.3 : 0.14)));
     if (fx.rgb && drop) tl.rgb.push({ t, amt: 26 / REF_W, dur: 0.45 });
-    else if (fx.rgb && e > 0.62 && (bar || cut)) tl.rgb.push({ t, amt: (6 + 12 * e) / REF_W, dur: 0.14 });
+    else if (fx.rgb && ((e > 0.62 && (bar || cut)) || (attack && e >= 0.45))) tl.rgb.push({ t, amt: (6 + 12 * e) / REF_W, dur: 0.14 });
     if (fx.tunnel && drop) tl.tunnels.push({ t, dur: Math.min(1.2, len * 2) });
     if (fx.invert && (drop || (e > 0.85 && ((n % 8) + 8) % 8 === 0))) tl.inverts.push(span(B.t, B.t + len / 4));
     if (words.length && (drop || (bar && e > 0.6 && fxHash(n, 7, 1) < 0.45))) {
@@ -178,7 +188,95 @@ export function effectTimeline(p: PmvProject, energy?: EnergyFn, measure?: Measu
   tl.pulses.sort((a, b) => a.t - b.t);
   tl.strobes.sort(byStart);
   tl.flashes.sort((a, b) => a.t - b.t);
+  if (fx.musical) spaceAccents(tl, p, segs, accents);
   return tl;
+}
+
+/**
+ * Keep the continuous look, pulse and divider glow. Give competing foreground effects one shared rhythm:
+ * a stronger event within the recovery time wins, even when it comes later (e.g. a fill just before a drop).
+ * Work on whole events, never on a frame-by-frame mask: text, tunnels and stutters also drive the render plan.
+ */
+function spaceAccents(tl: EffectTimeline, p: PmvProject, segs: Segment[], accents: Map<number, number>): void {
+  const frame = (t: number) => Math.round(t * tl.fps);
+  const rest = Math.ceil(Math.max(0.3, beatLength(p.beatGrid) * 1.5) * tl.fps - 1e-6);
+  const pictures = cleanPictures(p.pictures).filter((pic) => pic.kind === "flash")
+    .map((pic) => ({ from: frame(pic.start), to: frame(pictureEnd(pic)) })).filter((pic) => pic.to > pic.from);
+  const fades = resolveTransitions(p, segs).flatMap((tr, k) => tr && (tr.type === "fadewhite" || tr.type === "fadeblack")
+    ? [{ from: segs[k].startFrame - tr.before, to: segs[k].startFrame + tr.after }] : []);
+  // A short white or black transition already marks the cut. Let the title or tunnel follow its reveal,
+  // within the same half-beat, so a flash on every drop does not hide every drop-only effect.
+  for (const event of [...tl.texts, ...tl.tunnels]) {
+    const at = frame(event.t);
+    const fade = fades[lastAt(fades, at, (x) => x.from)];
+    if (fade && fade.to > at && fade.to - at <= frame(beatLength(p.beatGrid) / 2)) {
+      event.t = fade.to / tl.fps;
+      accents.set(fade.to, Math.max(accents.get(at) ?? 0, accents.get(fade.to) ?? 0));
+    }
+  }
+  type Choice = { id: EffectId; until: number; select: () => void };
+  type Moment = { at: number; priority: number; choices: Choice[] };
+  const moments = new Map<number, Moment>();
+  const collect = <T>(id: EffectId, events: T[], start: (x: T) => number, length: (x: T) => number): T[] => {
+    const result: T[] = [];
+    for (const x of events) {
+      const at = frame(start(x));
+      const until = at + Math.max(1, Math.ceil(length(x) * tl.fps - 1e-6));
+      const priority = Math.max(accents.get(at) ?? 0, id === "flash" ? 4 : id === "stutter" || id === "strobe" ? 1 : 0);
+      if (!priority) continue;
+      // An image flash is already an accent. Protect the entire image, including against lingering effect tails.
+      const picture = pictures[lastAt(pictures, until - 1, (pic) => pic.from)];
+      if (picture && picture.to > at) continue;
+      const fade = fades[lastAt(fades, until - 1, (x) => x.from)];
+      if (fade && fade.to > at) continue;
+      if (id === "stutter") {
+        const seg = segs[segmentIndexAt(segs, at)];
+        if (!seg?.clip || at < seg.startFrame + 2 || at > seg.endFrame - 2) continue;
+      }
+      let moment = moments.get(at);
+      if (!moment) moments.set(at, (moment = { at, priority, choices: [] }));
+      moment.priority = Math.max(priority, moment.priority);
+      moment.choices.push({ id, until, select: () => result.push(x) });
+    }
+    return result;
+  };
+  const spans = <T extends Span>(id: EffectId, events: T[]) => collect(id, events, (x) => x.t0, (x) => x.t1 - x.t0);
+  // Tie order favours words and effects that only get one chance at a drop. Repeated accents rotate.
+  tl.texts = collect("text", tl.texts, (x) => x.t, () => TEXT_SECONDS);
+  tl.tunnels = collect("tunnel", tl.tunnels, (x) => x.t, (x) => x.dur);
+  tl.flashes = collect("flash", tl.flashes, (x) => x.t, (x) => Math.log(x.a / 0.01) / 9);
+  tl.inverts = spans("invert", tl.inverts);
+  tl.glitches = spans("glitch", tl.glitches);
+  tl.rgb = collect("rgb", tl.rgb, (x) => x.t, (x) => x.dur);
+  tl.shakes = spans("shake", tl.shakes);
+  tl.stutters = collect("stutter", tl.stutters, (t) => t, () => 0);
+  tl.strobes = spans("strobe", tl.strobes);
+  tl.echoes = spans("echo", tl.echoes);
+
+  const ordered = [...moments.values()].sort((a, b) => a.at - b.at);
+  const last = new Map<EffectId, number>();
+  let free = 0;
+  for (let k = 0; k < ordered.length; k++) {
+    const { at, priority, choices } = ordered[k];
+    if (at < free) continue;
+    let stronger = Infinity;
+    const horizon = Math.max(at + rest, ...choices.map((option) => option.until));
+    for (let j = k + 1; j < ordered.length && ordered[j].at < horizon; j++) {
+      if (ordered[j].priority > priority) { stronger = ordered[j].at; break; }
+    }
+    if (stronger < at + rest) continue;
+    let winner: Choice | undefined;
+    for (const option of choices) {
+      if (option.until > stronger) continue;
+      if (!winner || (last.get(option.id) ?? -1) < (last.get(winner.id) ?? -1)) winner = option;
+    }
+    if (!winner) continue;
+    winner.select();
+    last.set(winner.id, at);
+    free = Math.max(at + rest, winner.until);
+  }
+  const jumps = new Set(tl.stutters);
+  tl.pulses = tl.pulses.filter((pulse) => pulse.ease || jumps.has(pulse.t));
 }
 
 /** What one frame shows of the effects. Shares refer to the picture's width unless said otherwise. */

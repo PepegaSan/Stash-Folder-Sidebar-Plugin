@@ -129,7 +129,7 @@ export function BatchDialog() {
       // another seed per song, so the PMVs don't all start with the same scenes
       const run = { ...settings, seed: settings.seed + i, target: { ...settings.target, range: "song" as const, trackId, replaceTrack: true } };
       out = await runGenerator(p, run, 0, (text) => set(song.key, { phase: "generate", text }));
-      energy = p.audio ? peaksEnergy(a.peaks, a.peaksPerSecond, p.audio) : undefined;
+      energy = p.audio ? peaksEnergy(a.peaks, a.peaksPerSecond, p.audio, !run.style.fx.musical) : undefined;
     } finally {
       // one decoded song at a time, not the whole batch in memory – unless it is the editor's own song
       if (getState().present.audio?.url !== media.url) forgetAudioAnalysis(media.url);

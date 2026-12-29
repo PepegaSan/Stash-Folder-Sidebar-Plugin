@@ -1,20 +1,19 @@
 /** Runs the generator: fetches clips from Stash, analyses music/motion, builds the result (not yet applied). */
 import { sceneToSource } from "../../culling/culling";
 import { type GenerationResult, type GenerationStats, type GeneratorSettings, allowedParts, applyBeatSync, buildGenerationAsync, generationRange } from "../../generator/generate";
-import { type ClipOptions, type MaterialItem, type MaterialMode, buildMarkerFilter, buildSceneFilter, clientAnyTags, markerItem, materialSeconds, normalizeMaterialOptions, sceneItems } from "../../generator/material";
-import { DEFAULT_PREVIEW_CONFIG, type Rhythm, type SpeedSpot, decodeGrayFrames, makePercentile, motionCurve, rhythmOf, speedMapFromPreview, toFrames } from "../../generator/motion";
+import { type ClipOptions, type MaterialItem, type MaterialMode, buildImageFilter, buildMarkerFilter, buildSceneFilter, clientAnyTags, markerItem, materialSeconds, normalizeMaterialOptions, sceneItems } from "../../generator/material";
+import { type SpeedSpot, makePercentile } from "../../generator/motion";
+import { measureRhythms, measureScenes } from "./motionAnalysis";
 import { peaksEnergy } from "../../generator/rhythm";
 import { t } from "../../i18n";
 import { mulberry32 } from "../../generator/random";
-import type { Clip, PmvProject, SourceMedia } from "../../model/project";
-import { grayFrames } from "../../stash/backend";
+import type { PmvProject, SourceMedia } from "../../model/project";
 import { PMV_TAG, SKIP_TAG, cachedTagId } from "../../stash/library";
-import { fetchScenes, previewConfig, queryMarkers, queryScenes, tagIdByName } from "../../stash/queries";
+import { fetchScenes, queryMarkers, queryScenes, tagIdByName } from "../../stash/queries";
 import { savedSceneFilter } from "../../stash/savedFilters";
 import { primeScenes } from "../../stash/sceneCache";
 import type { StashRef, StashSceneCore } from "../../stash/types";
 import { getAudioAnalysis } from "../hooks";
-import { buildImageFilter } from "../../generator/material";
 import { type PictureSettings, pictureSettings } from "../../generator/pictures";
 import type { ImageMedia } from "../../model/pictures";
 import { gql } from "../../stash/graphql";
@@ -129,82 +128,6 @@ export async function collectPools(o: ClipOptions, p: PmvProject, seed: number):
   return { pools: runs.map((r) => r.items), sources: [...sources.values()] };
 }
 
-// ------------------------------------------------------------------ experimental: speed maps & beat sync
-
-const SPEED_V = 1;
-const lsGet = (k: string) => {
-  try {
-    return localStorage.getItem(k);
-  } catch {
-    return null;
-  }
-};
-const lsSet = (k: string, v: string) => {
-  try {
-    localStorage.setItem(k, v);
-  } catch {
-    /* quota */
-  }
-};
-
-/** Speed map per scene from its Stash preview; cached per browser (scene, file length, preview settings). */
-export async function loadSpeedMaps(scenes: Array<{ id: string; duration: number }>, status: Status): Promise<Record<string, SpeedSpot[]>> {
-  const cfg = (await previewConfig()) ?? DEFAULT_PREVIEW_CONFIG;
-  const sig = [cfg.previewSegments, cfg.previewSegmentDuration, cfg.previewExcludeStart, cfg.previewExcludeEnd].join("|");
-  const keyOf = (s: { id: string; duration: number }) => `pmv-creator:speed:${SPEED_V}:${s.id}:${s.duration.toFixed(1)}:${sig}`;
-  const maps: Record<string, SpeedSpot[]> = {};
-  const todo: Array<{ id: string; duration: number }> = [];
-  for (const s of scenes) {
-    const hit = lsGet(keyOf(s));
-    if (hit === null) todo.push(s);
-    else if (hit !== "null") maps[s.id] = JSON.parse(hit) as SpeedSpot[];
-  }
-  for (let i = 0; i < todo.length; i += 4) {
-    status(t("Speed maps from scene previews: {i}/{n}…", { i, n: todo.length }));
-    const batch = todo.slice(i, i + 4);
-    const res = await grayFrames(batch.map((s) => ({ key: s.id, preview: true, sceneId: s.id, fps: 15 })));
-    for (const s of batch) {
-      const r = res[s.id];
-      const map = r && !r.error ? speedMapFromPreview(decodeGrayFrames(r.data, r.w, r.h, r.fps, r.t0), s.duration, cfg) : null;
-      lsSet(keyOf(s), JSON.stringify(map));
-      if (map) maps[s.id] = map;
-    }
-  }
-  return maps;
-}
-
-const RHYTHM_WINDOW = 2.0;
-
-const RHYTHM_V = 1;
-/** A measured spot is remembered per browser (scene + start), so the same seed – or the same spot in another run – costs nothing again. */
-const rhythmKey = (c: Pick<Clip, "sceneId" | "sourceIn">) => `pmv-creator:rhythm:${RHYTHM_V}:${c.sceneId}:${(Math.round(c.sourceIn * 20) / 20).toFixed(2)}`;
-/** Clips per backend call (the backend allows 32; each call is one plugin process). */
-const RHYTHM_BATCH = 32;
-
-/** Motion rhythm at the start of each clip (2 s of its source at 30 fps). */
-export async function measureRhythms(clips: Clip[], sources: Record<string, SourceMedia>, status: Status): Promise<Record<string, Rhythm | null>> {
-  const out: Record<string, Rhythm | null> = {};
-  const todo: Clip[] = [];
-  for (const c of clips.filter((x) => sources[x.sceneId]?.path)) {
-    const hit = lsGet(rhythmKey(c));
-    if (hit === null) todo.push(c);
-    else out[c.id] = JSON.parse(hit) as Rhythm | null;
-  }
-  for (let i = 0; i < todo.length; i += RHYTHM_BATCH) {
-    status(t("Motion on the beat: {i}/{n} clips measured…", { i, n: todo.length }));
-    const batch = todo.slice(i, i + RHYTHM_BATCH);
-    const res = await grayFrames(batch.map((c) => ({ key: c.id, path: sources[c.sceneId].path, start: c.sourceIn, duration: RHYTHM_WINDOW, fps: 30 })));
-    for (const c of batch) {
-      const r = res[c.id];
-      const pts = r && !r.error ? motionCurve(toFrames(decodeGrayFrames(r.data, r.w, r.h, r.fps, r.t0))) : null;
-      out[c.id] = pts ? rhythmOf(pts) : null;
-      // a backend failure (missing file, timeout) is not remembered – it may work next time
-      if (r && !r.error) lsSet(rhythmKey(c), JSON.stringify(out[c.id]));
-    }
-  }
-  return out;
-}
-
 export interface RunOutcome {
   result: GenerationResult;
   stats: GenerationStats;
@@ -212,6 +135,7 @@ export interface RunOutcome {
   synced: number;
   /** Scenes with a speed map (clip speed follows the music). */
   mapped: number;
+  measuredScenes: number;
   material: { mode: MaterialMode; availableSeconds: number };
 }
 
@@ -223,7 +147,8 @@ export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead
   status(t("Loading clips from Stash…"));
   const { pools, sources } = await collectPools(s.clips, p, s.seed);
   if (!pools.some((x) => x.length)) throw new Error(t("No matching clips – loosen the filters."));
-  const material = { mode: s.clips.materialMode ?? "whole", availableSeconds: materialSeconds(pools.flat().flatMap((it) => allowedParts(it, p.exclusions))) };
+  const usable = pools.flat().flatMap((it) => allowedParts(it, p.exclusions));
+  const material = { mode: s.clips.materialMode ?? "whole", availableSeconds: materialSeconds(usable) };
 
   let energy;
   if (p.audio?.url) {
@@ -233,13 +158,15 @@ export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead
   }
 
   let speedMaps: Record<string, SpeedSpot[]> = {};
-  if (s.select.paceMatch) {
-    const durations = new Map<string, number>();
-    for (const src of [...Object.values(p.sources), ...sources]) durations.set(src.sceneId, src.duration);
-    const ids = [...new Set(pools.flat().filter((it) => !it.fixedStart).map((it) => it.snippet.sceneId))];
-    speedMaps = await loadSpeedMaps(ids.map((id) => ({ id, duration: durations.get(id) ?? 0 })).filter((x) => x.duration > 0), status);
+  const all = { ...p.sources, ...Object.fromEntries(sources.map((x) => [x.sceneId, x])) };
+  let mapped = 0, measuredScenes = 0;
+  if (s.select.paceMatch && energy && usable.length) {
+    const measured = await measureScenes(usable, all, !!s.select.sampleOriginals, status);
+    speedMaps = measured.maps;
+    mapped = measured.mapped;
+    measuredScenes = measured.total;
   }
-  const speedPct = makePercentile(Object.values(speedMaps).flatMap((m) => m.map((x) => x.speed)));
+  const speedPct = makePercentile(Object.values(speedMaps).flatMap((m) => m.filter((x) => (x.quality ?? 1) >= 0.15).map((x) => x.speed)));
 
   status(t("Cutting to the beat…"));
   const ps = s.style.pictures;
@@ -261,14 +188,13 @@ export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead
 
   let synced = 0;
   if (s.select.beatSync && built.result.clips.length) {
-    const all = { ...p.sources, ...Object.fromEntries(sources.map((x) => [x.sceneId, x])) };
     // the clips of every field of the split screens too
     const lists = [built.result.clips, ...built.result.fields];
-    const rhythms = await measureRhythms(lists.flat(), all, status);
-    const done = lists.map((list) => applyBeatSync(list, rhythms, p.beatGrid.bpm, (id) => all[id]?.duration ?? 0, (c) => !!c.markerId));
+    const rhythms = await measureRhythms(lists.flat(), all, status, built.result.sourceWindows);
+    const done = lists.map((list) => applyBeatSync(list, rhythms, p.beatGrid.bpm, (id) => all[id]?.duration ?? 0, (c) => !!c.markerId || s.select.offset !== "random", built.result.sourceWindows));
     built.result.clips = done[0].clips;
     built.result.fields = done.slice(1).map((x) => x.clips);
     synced = done.reduce((n, x) => n + x.synced, 0);
   }
-  return { ...built, synced, mapped: Object.keys(speedMaps).length, material };
+  return { ...built, synced, mapped, measuredScenes, material };
 }

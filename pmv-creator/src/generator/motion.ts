@@ -1,5 +1,5 @@
 /**
- * Motion analysis for the two experimental generator modes, ported from the Pepega PMV Generator
+ * Motion analysis for scene selection and optional beat sync, ported from the Pepega PMV Generator
  * (pmvgen.js / pmvsmart.js). Input are small grayscale frames (long side 64 px) that the backend
  * decodes with FFmpeg – so the same file always gives the same numbers.
  */
@@ -127,7 +127,12 @@ export function actionSpeed(fr: Frame[], w: number): number | null {
     if (isCut(fr[i - 1].gray, fr[i].gray)) return null;
     pts.push(actionMotion(fr[i - 1].gray, fr[i].gray, w) / dt);
   }
-  return pts.length >= 5 ? pts.reduce((s, v) => s + v, 0) / pts.length : null;
+  if (pts.length < 5) return null;
+  // A single bad block match (or a duplicate frame) must not set the pace of a whole preview segment.
+  pts.sort((a, b) => a - b);
+  const trim = Math.max(1, Math.floor(pts.length * 0.1));
+  const center = pts.slice(trim, -trim);
+  return center.reduce((s, v) => s + v, 0) / center.length;
 }
 
 export interface MotionPoint {
@@ -287,6 +292,32 @@ export interface SpeedSpot {
   len: number;
   /** Action speed, px of 64 per second. */
   speed: number;
+  /** 0 for blank/faded footage, 1 for a picture with usable contrast. Absent in older speed maps. */
+  quality?: number;
+}
+
+/** Exposure and contrast of the sampled frames. A blank intro is not a good match for a quiet passage. */
+function pictureQuality(frames: Frame[]): number {
+  let sum = 0;
+  for (const { gray } of frames) {
+    let value = 0, square = 0;
+    for (const v of gray) { value += v; square += v * v; }
+    const mean = value / gray.length;
+    const contrast = Math.sqrt(Math.max(0, square / gray.length - mean * mean));
+    sum += Math.max(0, Math.min(1, (contrast - 3) / 12, mean / 22, (255 - mean) / 22));
+  }
+  return sum / frames.length;
+}
+
+function measureSpot(frames: Frame[], w: number, t: number, len: number): SpeedSpot | null {
+  const speed = actionSpeed(frames, w);
+  return speed == null ? null : { t, len, speed, quality: pictureQuality(frames) };
+}
+
+/** One contiguous sample of the original media, in its own clock. */
+export function speedSpotFromFrames(g: GrayFrames): SpeedSpot | null {
+  if (!(g.fps > 0) || !(g.w > 0 && g.h > 0) || g.frames.some((f) => f.length !== g.w * g.h)) return null;
+  return measureSpot(toFrames(g), g.w, g.t0, g.frames.length / g.fps);
 }
 
 export function speedMapFromPreview(g: GrayFrames, sceneDur: number, cfg: PreviewConfig): SpeedSpot[] | null {
@@ -298,15 +329,15 @@ export function speedMapFromPreview(g: GrayFrames, sceneDur: number, cfg: Previe
   for (const pc of pieces) {
     // frames well inside the piece (its edges are cuts to the next piece)
     const inner = fr.filter((f) => f.t - g.t0 > pc.p0 + 0.06 && f.t - g.t0 < pc.p1 - 0.06);
-    const speed = actionSpeed(inner, g.w);
-    if (speed != null) out.push({ t: pc.t, len: pc.p1 - pc.p0, speed });
+    const spot = measureSpot(inner, g.w, pc.t, pc.p1 - pc.p0);
+    if (spot) out.push(spot);
   }
   return out.length >= Math.min(3, pieces.length) ? out : null;
 }
 
 /** Where a speed stands among the speeds seen (0 = calmest, 1 = fastest). */
 export function makePercentile(speeds: number[]): (v: number) => number | null {
-  const S = Float64Array.from(speeds).sort();
+  const S = Float64Array.from(speeds.filter(Number.isFinite)).sort();
   const at = (f: (x: number) => boolean) => {
     let lo = 0;
     let hi = S.length;
@@ -318,7 +349,8 @@ export function makePercentile(speeds: number[]): (v: number) => number | null {
     return lo;
   };
   return (v) => {
-    if (S.length < 8) return null;
+    // Mid-ranks already keep tiny samples away from the extremes (two samples give 0.25 and 0.75).
+    if (!S.length || !Number.isFinite(v)) return null;
     const below = at((x) => x < v);
     return (below + (at((x) => x <= v) - below) / 2) / S.length;
   };

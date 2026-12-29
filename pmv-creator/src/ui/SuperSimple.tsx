@@ -5,6 +5,7 @@ import { checkpointProject, useEditor } from "../state/store";
 import { More } from "./common";
 import { SuperQuestions } from "./SuperQuestions";
 import { downloadText, safeName } from "./download";
+import { clipSummary, motionSummary } from "./generator/summary";
 import { runGenerator } from "./generator/run";
 import { useMusic } from "./music";
 import { PreviewPlayer } from "./preview/PreviewPlayer";
@@ -24,6 +25,7 @@ export function SuperSimple() {
   const { state, getState, dispatch, transport, backend } = useEditor();
   const p = state.present;
   const music = useMusic();
+  const [summary, setSummary] = useState("");
   const [step, setStep] = useState<Step | "start">(() => hasClips(p) || p.audio ? "start" : "music");
   const [beforeClear, setBeforeClear] = useState<PmvProject | null>(null);
   const [draft, setDraft] = useState(() => loadSuperDraft(p.id, state.ui.clipPreset));
@@ -79,6 +81,7 @@ export function SuperSimple() {
       if (!result.result.clips.length) throw new Error(t("No suitable clips found. Adjust the material and try again."));
       dispatch({ type: "generate/apply", result: result.result });
       dispatch({ type: "ui", patch: { clipPreset: null } });
+      setSummary([clipSummary(result.stats), motionSummary(result)].filter(Boolean).join(" · "));
       transport.seek(0);
       setStep("review");
     } catch (e) {
@@ -161,7 +164,7 @@ export function SuperSimple() {
         </>}
         {step === "material" && <>
           <p>{t("A full-song suggestion, with automatic cuts and a light zoom. No editing setup needed.")}</p>
-          <div className="pmv-super-summary"><strong>{p.audio?.name}</strong><span>{selectedSource}</span>
+          <div className="pmv-super-summary"><strong>{p.audio?.name} · {p.beatGrid.bpm} BPM</strong><span>{selectedSource}</span>
             {(draft.tags.length > 0 || draft.performers.length > 0) && <span>{[...draft.tags, ...draft.performers].map((r) => r.name).join(" · ")}</span>}
           </div>
           {!busy && <SuperQuestions project={p} draft={draft} change={editMaterial} />}
@@ -172,6 +175,7 @@ export function SuperSimple() {
         </>}
         {step === "review" && <>
           <p>{t("Play a little of it. If it fits, finish the video. You can also pause here.")}</p>
+          {summary && <div className="pmv-li-meta">{summary}</div>}
           <div className="pmv-super-preview"><PreviewPlayer simple /></div>
           <button className="btn btn-primary pmv-super-primary" disabled={!hasClips(p)} onClick={() => { transport.pause(); setRenderOpen(true); }}>{t("Finish this video")}</button>
           <More label={t("I want to adjust something")}>

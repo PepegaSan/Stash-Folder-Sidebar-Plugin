@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.26 (2026-12-30)
+
+- Die Musikanalyse sucht bei langen Songs bis zu zwei Minuten mit gut hörbaren rhythmischen Impulsen. Getrennte Frequenzbereiche helfen bei Dauertönen und hellen Zwischenschlägen. Einzelne Spitzen lösen seltener falsche Drops aus.
+- Der automatische Schnitt berücksichtigt die Energie über den ganzen Clip, kommende Drops, Taktart, Layoutwechsel und die verbleibende Zeit. Die Musikspur markiert erkannte Drops gelb.
+- Die Auswahl bewertet Szene und konkreten Ausschnitt gemeinsam. Sie bevorzugt passende Bewegung und vermeidet nach Möglichkeit fast schwarze oder kontrastarme Bilder. Kleine Szenenpools variieren ihre Reihenfolge stärker. Für neue Einstellungen ist der Abgleich über Stash-Vorschauen mit Musik aktiv.
+- Optional lassen sich fehlende Vorschauen durch bis zu 64 kurze Proben der Originale ergänzen. Die separate Funktion „Bewegung auf den Beat“ hält die Grenzen der gewählten Bereiche und Ausschlüsse ein.
+- Im Generator zeigt die Übersicht vorab die Schnittverteilung, Energie, Drops und mittlere Dauer auf der Hauptspur. Die erweiterte Ansicht gruppiert die Optionen in drei Bereiche. Eine laufende Analyse kann abgebrochen werden.
+- „Effektakzente verteilen“ lässt Vordergrundeffekte auf betonten Schlägen wechseln und hält Bildblitze frei. Alte Projekte behalten ihren bisherigen Effektverlauf.
+
 ## 0.9.25 (2026-11-16)
 
 - Bild-Blitz und Bild-Overlay aus dem PMV Generator 2.38/2.39 als editierbare, deterministische Timeline-Blöcke: Einzelbilder, Serien, energieabhängige Bildrate und Wahrscheinlichkeit, eigene Tags/Performer und gemeinsame Auswahl mit Clips. Standardmäßig ausgeschaltet; in „Super simple“ bleiben Bilder aus.

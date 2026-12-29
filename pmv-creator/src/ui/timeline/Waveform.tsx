@@ -1,10 +1,14 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import type { AudioAnalysis } from "../../audio/analysis";
-import type { AudioTrack } from "../../model/project";
+import { analyzeBeats, peaksEnergy } from "../../generator/rhythm";
+import { audioEnd, type AudioTrack, type BeatGrid } from "../../model/project";
 
 /** Draws only the visible window (canvas sits at the scroll position), so any zoom level works. */
-export function Waveform({ audio, analysis, zoom, left, width, height }: { audio: AudioTrack; analysis: AudioAnalysis | null; zoom: number; left: number; width: number; height: number }) {
+export function Waveform({ audio, grid, analysis, zoom, left, width, height }: { audio: AudioTrack; grid: BeatGrid; analysis: AudioAnalysis | null; zoom: number; left: number; width: number; height: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const drops = useMemo(() => analysis
+    ? analyzeBeats(grid, audio.start, audioEnd(audio), peaksEnergy(analysis.peaks, analysis.peaksPerSecond, audio)).filter((b) => b.drop)
+    : [], [grid, analysis, audio]);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
@@ -34,6 +38,13 @@ export function Waveform({ audio, analysis, zoom, left, width, height }: { audio
       const h = Math.max(1, m * (height - 4));
       g.fillRect(x, mid - h / 2, 1, h);
     }
-  }, [audio, analysis, zoom, left, width, height]);
+    g.fillStyle = style.getPropertyValue("--pmv-warn").trim() || "#f5c242";
+    for (const drop of drops) {
+      const x = Math.round(drop.t * zoom - left);
+      if (x < 0 || x >= width) continue;
+      g.fillRect(x, 0, 1, height);
+      g.fillRect(x - 3, 0, 7, 4);
+    }
+  }, [audio, analysis, drops, zoom, left, width, height]);
   return <canvas ref={ref} className="pmv-wave" style={{ left, width, height }} />;
 }

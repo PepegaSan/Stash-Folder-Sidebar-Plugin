@@ -27,8 +27,24 @@ export class SourceSpread {
     s.last = t;
   }
 
+  /** Rank measured starts without first drawing a random section and discarding the best motion match. */
+  motionPenalty(sceneId: string, lo: number, hi: number, need: number, usage: SourceUsage): (t: number) => number {
+    const s = this.scenes.get(sceneId);
+    if (!s || s.last === null) return () => 0;
+    const span = Math.max(EPS, s.to - s.from);
+    const left = s.last - span * JUMP, right = s.last + span * JUMP;
+    const canJump = usage.hasFree(sceneId, lo, Math.min(hi, left + need), need) ||
+      usage.hasFree(sceneId, Math.max(lo, right), hi, need);
+    return (t) => {
+      if (canJump && t > left + EPS && t < right - EPS) return Infinity;
+      const section = Math.max(0, Math.min(SECTIONS - 1, Math.floor((t - s.from) / span * SECTIONS)));
+      // Among similarly suitable moments, prefer the sections with less material already on the timeline.
+      return 0.15 * s.load[section] / (s.load[section] + need);
+    };
+  }
+
   /** Fresh start windows in a lightly used, distant section; bounded to twelve section checks. */
-  windows(sceneId: string, lo: number, hi: number, need: number, usage: SourceUsage, rnd: () => number, measured: number[] = []): Window[] {
+  windows(sceneId: string, lo: number, hi: number, need: number, usage: SourceUsage, rnd: () => number): Window[] {
     const s = this.scenes.get(sceneId);
     let free = usage.free(sceneId, lo, hi, need);
     if (!s || !free.length) return free;
@@ -42,7 +58,7 @@ export class SourceSpread {
       }
       if (distant.length) free = distant;
     }
-    const candidates: Array<{ windows: Window[]; load: number; measured: boolean }> = [];
+    const candidates: Array<{ windows: Window[]; load: number }> = [];
     for (let i = 0; i < SECTIONS; i++) {
       const a = s.from + span * i / SECTIONS, b = s.from + span * (i + 1) / SECTIONS;
       const windows = free.flatMap(([x, y]): Window[] => {
@@ -50,12 +66,10 @@ export class SourceSpread {
         return to >= from ? [[from, to]] : [];
       });
       if (!windows.length) continue;
-      candidates.push({ windows, load: s.load[i], measured: windows.some(([a, b]) => measured.some((t) => t >= a && t <= b)) });
+      candidates.push({ windows, load: s.load[i] });
     }
-    const mapped = candidates.filter((c) => c.measured);
-    const eligible = mapped.length ? mapped : candidates;
-    const lowest = Math.min(...eligible.map((c) => c.load));
-    const choices = eligible.filter((c) => c.load <= lowest + EPS).map((c) => c.windows);
+    const lowest = Math.min(...candidates.map((c) => c.load));
+    const choices = candidates.filter((c) => c.load <= lowest + EPS).map((c) => c.windows);
     return choices.length ? choices[Math.floor(rnd() * choices.length)] : free;
   }
 }

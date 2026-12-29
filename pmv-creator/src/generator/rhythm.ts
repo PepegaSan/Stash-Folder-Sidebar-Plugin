@@ -1,6 +1,6 @@
 /**
  * Generator stage "cutting": beats with energy and drops -> beat-aligned slots.
- * Pace table, energy thresholds, drop rule and bar-grid cutting follow the Pepega PMV Generator.
+ * The automatic pace follows the PMV Generator's table. The editor can look ahead to accents and the end.
  */
 import type { AudioTrack, BeatGrid } from "../model/project";
 import { EPS, beatIndexAt, beatLength, clamp, timeOfBeat } from "../timeline/time";
@@ -10,6 +10,8 @@ export interface BeatInfo {
   t: number;
   /** Normalised loudness of this beat, 0..1 (0.5 without music). */
   e: number;
+  /** Rise since the previous beat before suppressing isolated loudness outliers. */
+  attack?: number;
   /** Position in the bar (0 = the "one"). */
   pos: number;
   downbeat: boolean;
@@ -21,44 +23,80 @@ export interface BeatInfo {
 /** Raw loudness (RMS of waveform peaks) of the timeline range [t0, t1). */
 export type EnergyFn = (t0: number, t1: number) => number;
 
-export function peaksEnergy(peaks: Float32Array, peaksPerSecond: number, audio: Pick<AudioTrack, "start" | "sourceIn">): EnergyFn {
+export function peaksEnergy(peaks: Float32Array, peaksPerSecond: number, audio: Pick<AudioTrack, "start" | "sourceIn">, legacy = false): EnergyFn {
   return (t0, t1) => {
-    const i0 = Math.max(0, Math.floor((t0 - audio.start + audio.sourceIn) * peaksPerSecond));
-    const i1 = Math.min(peaks.length, Math.ceil((t1 - audio.start + audio.sourceIn) * peaksPerSecond));
+    // Older projects used whole waveform buckets and could include the source before its in-point.
+    const start = ((legacy ? t0 - audio.start : Math.max(0, t0 - audio.start)) + audio.sourceIn) * peaksPerSecond;
+    const end = (t1 - audio.start + audio.sourceIn) * peaksPerSecond;
+    const i0 = Math.max(0, legacy ? Math.floor(start) : start);
+    const i1 = Math.min(peaks.length, legacy ? Math.ceil(end) : end);
     if (i1 <= i0) return 0;
     let s = 0;
-    for (let i = i0; i < i1; i++) s += peaks[i] * peaks[i];
+    for (let i = Math.floor(i0); i < i1; i++) {
+      const fraction = Math.min(i1, i + 1) - Math.max(i0, i);
+      s += peaks[i] * peaks[i] * fraction;
+    }
     return Math.sqrt(s / (i1 - i0));
   };
 }
 
-/** Beats in [from, to). Energy is relative to the range (10th..90th percentile -> 0..1), so quiet songs still vary. */
-export function analyzeBeats(grid: BeatGrid, from: number, to: number, energy?: EnergyFn): BeatInfo[] {
-  const beat = beatLength(grid);
+/** Beats in [from, to). Scale to the song's dynamics, with headroom for quiet and compressed tracks. */
+export function analyzeBeats(grid: BeatGrid, from: number, to: number, energy?: EnergyFn, legacy = false): BeatInfo[] {
   const bpb = grid.beatsPerBar;
-  const raw = beatIndexAt(from, grid);
+  const first = beatIndexAt(from, grid);
   const idx: number[] = [];
-  for (let b = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : raw; timeOfBeat(b, grid) < to - EPS; b = Math.floor(b + 1 + 1e-9)) idx.push(b);
+  for (let b = Math.abs(first - Math.round(first)) < 1e-6 ? Math.round(first) : first; timeOfBeat(b, grid) < to - EPS; b = Math.floor(b + 1 + 1e-9)) idx.push(b);
   // less than half a beat before the first full one joins it – no cut a few milliseconds into the range
   const lead = idx.length > 1 && idx[1] - idx[0] < 0.5;
   if (lead) idx.shift();
   const at = (i: number) => (i === 0 && lead ? from : timeOfBeat(idx[i], grid));
 
-  const rawE = idx.map((b, i) => (energy ? energy(at(i), timeOfBeat(b, grid) + beat) : 0));
+  const rawE = idx.map((b, i) => {
+    const end = legacy ? timeOfBeat(b, grid) + beatLength(grid) : i + 1 < idx.length ? at(i + 1) : to;
+    const v = energy?.(at(i), end) ?? 0;
+    return Number.isFinite(v) ? Math.max(0, v) : 0;
+  });
   const sorted = [...rawE].sort((a, b) => a - b);
   const lo = sorted[Math.floor(0.1 * (sorted.length - 1))] ?? 0;
   const hi = sorted[Math.floor(0.9 * (sorted.length - 1))] ?? 0;
-  const norm = (v: number) => (energy && hi - lo > 1e-9 ? clamp((v - lo) / (hi - lo), 0, 1) : 0.5);
+  const middle = (lo + hi) / 2;
+  // Avoid turning a one-percent fluctuation in a heavily limited track into a full-range jump.
+  const spread = Math.max(hi - lo, middle * 0.25, 1e-6);
+  const raw = rawE.map((v) => {
+    if (!energy) return 0.5;
+    if (legacy) return hi - lo > 1e-9 ? clamp((v - lo) / (hi - lo), 0, 1) : 0.5;
+    return v <= 1e-6 ? 0 : clamp(0.5 + (v - middle) / spread, 0, 1);
+  });
+  // Halfway to the three-beat median: soften isolated hits, leave a sustained step exactly on its beat.
+  const level = legacy ? raw : raw.map((v, i) => {
+    const left = raw[i - 1] ?? v, right = raw[i + 1] ?? v;
+    return (v + clamp(v, Math.min(left, right), Math.max(left, right))) / 2;
+  });
+  const mean = (from: number, to: number) => {
+    let sum = 0;
+    for (let i = from; i < to; i++) sum += level[i];
+    return sum / (to - from);
+  };
+  const strength = legacy ? [] : level.map((e, i) => {
+    if (i < bpb || i + 1 === level.length || e < 0.6 || e - level[i - 1] < 0.15) return 0;
+    const before = mean(i - bpb, i);
+    const after = mean(i + 1, Math.min(level.length, i + 1 + clamp(bpb - 1, 1, 3)));
+    if (e - before < 0.35 || after - before < 0.25 || after < 0.5) return 0;
+    return after - before + 0.35 * (e - level[i - 1]) + (Math.abs(idx[i] % bpb) < EPS ? 0.1 : 0);
+  });
 
   let lastDrop = -Infinity;
   return idx.map((b, i) => {
     const pos = (((b % bpb) + bpb) % bpb + 1e-9) % bpb;
     const downbeat = pos < 1e-6;
-    const e = norm(rawE[i]);
-    // a drop: clearly louder than a bar ago, loud, and not right after the last one
-    const drop = !!energy && i >= 4 && e - norm(rawE[i - 4]) > 0.35 && e > 0.6 && i - lastDrop >= 16;
+    const e = level[i];
+    const attack = i > 0 ? Math.max(0, raw[i] - raw[i - 1]) : 0;
+    // Let a stronger entrance on the next beat win over a pickup. Respect the project's meter.
+    const drop = legacy
+      ? !!energy && i >= 4 && e - raw[i - 4] > 0.35 && e > 0.6 && i - lastDrop >= 16
+      : strength[i] > 0 && strength[i] >= (strength[i + 1] ?? 0) && i - lastDrop >= 4 * bpb;
     if (drop) lastDrop = i;
-    return { t: at(i), e, pos, downbeat, phrase: downbeat && Math.round(b / bpb) % 4 === 0, drop };
+    return { t: at(i), e, attack, pos, downbeat, phrase: downbeat && Math.round(b / bpb) % 4 === 0, drop };
   });
 }
 
@@ -116,13 +154,66 @@ const beatIndexAtTime = (beats: BeatInfo[], t: number): number => {
   return lo;
 };
 
+/**
+ * Plan from the end back to the start. Integrate the desired cut rate over each candidate clip,
+ * so a change of pace halfway through it counts. A slightly longer/shorter hold is preferable
+ * to missing a drop or leaving a tiny tail. Layout changes are hard boundaries. The search
+ * only needs two of the slowest holds, or the user's longest requested hold.
+ */
+function autoStarts(beats: BeatInfo[], grid: BeatGrid, to: number, o: CutOptions, must: (time: number) => boolean): number[] {
+  const beat = beatLength(grid), bar = grid.beatsPerBar;
+  const min = Math.max(0, o.minBeats || 0);
+  const max = o.maxBeats > 0 ? Math.max(min, o.maxBeats) : Infinity;
+  const pace = beats.map((b) => {
+    const n = PACE[o.pace][b.e > 0.72 ? 2 : b.e > 0.4 ? 1 : 0];
+    // Slow holds of one or two bars should still land on the one in e.g. 3/4.
+    return clamp(o.onGrid && n >= 4 ? (n / 4) * bar : n, min, max);
+  });
+  const search = Math.min(max, 2 * pace.reduce((a, b) => Math.max(a, b), 1));
+  const next = new Int32Array(beats.length);
+  const best = new Float64Array(beats.length + 1);
+  const forced = beats.map((b) => must(b.t));
+  for (let i = beats.length - 1; i >= 0; i--) {
+    next[i] = i + 1;
+    best[i] = Infinity;
+    let expected = 0, missed = 0;
+    for (let j = i + 1; j <= beats.length; j++) {
+      const end = beats[j];
+      const time = end?.t ?? to;
+      const held = (time - beats[i].t) / beat;
+      if (j > i + 1 && held > search + EPS) break;
+      expected += (time - beats[j - 1].t) / beat / pace[j - 1];
+      let cost = (expected - 1) ** 2 + missed + best[j];
+      // Permit an unavoidable short remainder at a hard boundary, while preferring legal
+      // lengths everywhere else. A fractional pickup is legitimate at the very start.
+      if (held < min - EPS) cost += 1000 + (min - held) ** 2;
+      else if (held < 0.5 - EPS && i > 0) cost += 5;
+      if (o.onGrid && end && !end.drop && !forced[j]) {
+        const n = pace[j];
+        if (n > 1 && !end.downbeat && (n >= bar || end.pos % n > EPS)) cost += 0.55;
+      }
+      if (cost < best[i]) {
+        best[i] = cost;
+        next[i] = j;
+      }
+      if (!end || forced[j]) break;
+      if (end.drop) missed += 8;
+    }
+  }
+  const starts: number[] = [];
+  for (let i = 0; i < beats.length; i = next[i]) starts.push(beats[i].t);
+  return starts;
+}
+
 /** `forced`: times that must be cuts (where a split screen changes) – the count towards the next cut starts there. */
 export function planCuts(beats: BeatInfo[], grid: BeatGrid, from: number, to: number, o: CutOptions, forced: number[] = []): Slot[] {
   if (!beats.length || to <= from + EPS) return [];
   let starts: number[] = [];
   const must = (t: number) => forced.some((f) => Math.abs(f - t) < EPS);
 
-  if (o.mode === "pattern") {
+  if (o.mode === "auto") {
+    starts = autoStarts(beats, grid, to, o, must);
+  } else if (o.mode === "pattern") {
     const pattern = o.pattern.filter((x) => x > 0);
     starts.push(beats[0].t);
     // counted from the first full beat, so a range that starts between beats keeps its cuts on the grid
@@ -140,7 +231,7 @@ export function planCuts(beats: BeatInfo[], grid: BeatGrid, from: number, to: nu
     for (let k = 1; k < beats.length; k++) {
       const B = beats[k];
       const held = k - last;
-      const every = o.mode === "auto" ? PACE[o.pace][B.e > 0.72 ? 2 : B.e > 0.4 ? 1 : 0] : Math.max(1, Math.round(o.every));
+      const every = Math.max(1, Math.round(o.every));
       let cut: boolean;
       if (o.onGrid && bpb % every === 0) cut = B.pos % every < 1e-6 && held >= Math.min(every, 2);
       else if (o.onGrid && every % bpb === 0) cut = B.downbeat && held >= every * 0.75;
@@ -159,12 +250,22 @@ export function planCuts(beats: BeatInfo[], grid: BeatGrid, from: number, to: nu
   return starts
     .map((start, i) => {
       const end = Math.min(starts[i + 1] ?? to, to);
-      const B = beats[beatIndexAtTime(beats, start)];
+      const k = beatIndexAtTime(beats, start);
+      const B = beats[k];
       const onBeat = Math.abs(B.t - start) < EPS;
+      let energy = B.e;
+      if (o.mode === "auto" && !B.drop && end > start + EPS) {
+        // Match motion to the whole hold, while keeping the entrance more prominent than later beats.
+        let total = 0;
+        for (let j = k; j < beats.length && beats[j].t < end; j++) {
+          total += beats[j].e * (Math.min(end, beats[j + 1]?.t ?? end) - Math.max(start, beats[j].t));
+        }
+        energy = clamp(0.4 * B.e + 0.6 * total / (end - start), 0, 1);
+      }
       return {
         start,
         duration: end - start,
-        energy: B.e,
+        energy,
         downbeat: onBeat && B.downbeat,
         phrase: onBeat && B.phrase,
         drop: onBeat && B.drop,
@@ -175,11 +276,11 @@ export function planCuts(beats: BeatInfo[], grid: BeatGrid, from: number, to: nu
 }
 
 /** Tag stages: 1…n-1 share the song up to the finale (last tenth); the last plays on drops (two bars) and in the finale. */
-export function assignStages(slots: Slot[], stages: number, beatLen: number): number[] {
+export function assignStages(slots: Slot[], stages: number, beatLen: number, beatsPerBar = 4): number[] {
   if (stages < 2) return slots.map(() => 0);
   let dropUntil = -Infinity;
   return slots.map((s) => {
-    if (s.drop) dropUntil = s.start + 8 * beatLen;
+    if (s.drop) dropUntil = s.start + 2 * beatsPerBar * beatLen;
     if (s.start < dropUntil - EPS || s.progress >= 0.9) return stages - 1;
     return Math.min(stages - 2, Math.floor((s.progress / 0.9) * (stages - 1)));
   });

@@ -3,7 +3,6 @@
  * needs; everything else sits in "More…" blocks (open by default in advanced mode).
  */
 import React, { useRef, useState } from "react";
-import { detectTempo } from "../audio/analysis";
 import { t } from "../i18n";
 import { type FitMode, TRANSITION_TYPES, type TransitionType, VIDEO_CODECS, type VideoCodec, clipEnd, clipSourceOut } from "../model/project";
 import { useEditor } from "../state/store";
@@ -13,7 +12,7 @@ import { LookFields, More, NumField, VolumeSlider, transitionLabel } from "./com
 import { EffectFields } from "./EffectFields";
 import { useAudioAnalysis } from "./hooks";
 import { LayoutInspector } from "./LayoutFields";
-import { useMusic } from "./music";
+import { detectSongGrid, useMusic } from "./music";
 import { SongLibraryButton } from "./SongLibrary";
 import { ClipAudioApply } from "./ClipAudioApply";
 import { PictureInspector } from "./PictureFields";
@@ -242,7 +241,7 @@ function ProjectInspector() {
       <div className="pmv-section-head is-static" title={t("They count for the whole PMV – preview, quick record and render")}>
         {t("Effects")}
       </div>
-      <EffectFields fx={state.present.effects} music={!!state.present.audio} onChange={(patch) => dispatch({ type: "effects/update", patch })} />
+      <EffectFields advanced={state.ui.advanced} fx={state.present.effects} music={!!state.present.audio} onChange={(patch) => dispatch({ type: "effects/update", patch })} />
       <More defaultOpen={adv}>
         <div className="pmv-grid2">
           <label>FPS</label>
@@ -374,11 +373,9 @@ function GridSection() {
 
   const detect = () => {
     if (!analysis || !p.audio) return;
-    const sr = analysis.sampleRate;
-    const from = Math.floor(p.audio.sourceIn * sr);
-    const est = detectTempo(analysis.mono.subarray(from, from + 120 * sr), sr);
-    if (!est) return setInfo(t("Too short for detection"));
-    dispatch({ type: "grid/update", patch: { bpm: est.bpm, offset: norm(p.audio.start + est.offset, 60 / est.bpm) } });
+    const est = detectSongGrid(analysis, p.audio.start, p.audio.sourceIn);
+    if (!est) return setInfo(t("No clear beat detected. Check the BPM or tap the beat."));
+    dispatch({ type: "grid/update", patch: { bpm: est.bpm, offset: est.offset } });
     setInfo(t("{bpm} BPM detected", { bpm: est.bpm }) + (est.confidence < 1.5 ? ` ${t("(uncertain – try ×2/÷2)")}` : ""));
   };
   const tap = () => {

@@ -77,9 +77,18 @@ export function effectSummary(fx: EffectSettings): string {
 }
 
 /** `music`: drops need the song's loudness – without it only the beat effects fire. */
-export function EffectFields({ fx, onChange, music }: { fx: EffectSettings; onChange: (patch: Partial<EffectSettings>) => void; music: boolean }) {
+export function EffectFields({ fx, onChange, music, advanced }: { advanced?: boolean; fx: EffectSettings; onChange: (patch: Partial<EffectSettings>) => void; music: boolean }) {
   return (
     <div className="pmv-fx">
+      {advanced && (
+        <div className="pmv-gen-exp">
+          <label className="pmv-check">
+            <input type="checkbox" checked={!!fx.musical} onChange={(e) => onChange({ musical: e.target.checked })} />
+            {t("Space out effect accents")}
+          </label>
+          <span className="pmv-li-meta">{t("Alternate foreground effects on strong beats and leave picture flashes clear.")}</span>
+        </div>
+      )}
       {EFFECT_GROUPS.map(([group, ids]) => (
         <div key={group} className="pmv-fx-group">
           <span className="pmv-fx-head">{groupLabel(group)}</span>

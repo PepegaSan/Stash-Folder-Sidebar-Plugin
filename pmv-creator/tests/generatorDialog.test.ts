@@ -25,6 +25,18 @@ describe("render helper versions", () => {
 });
 
 describe("when to cut", () => {
+  it("enables scene matching and spaced accents for new runs and keeps explicit preset choices", () => {
+    const defaults = defaultSettings("v");
+    expect(defaults.select).toMatchObject({ paceMatch: true, beatSync: false, sampleOriginals: false });
+    expect(applyMood(defaults, "maximal").style.fx.musical).toBe(true);
+    const saved = withPreset(defaults, {
+      select: { ...defaults.select, paceMatch: false },
+      style: { ...defaults.style, fx: moodEffects("classic") },
+    });
+    expect(saved.select.paceMatch).toBe(false);
+    expect(saved.style.fx.musical).toBe(false);
+  });
+
   it("every 1/2/4 beats on the bar grid, automatic, like another PMV", () => {
     const s = defaultSettings("t1");
     expect(cutChoiceOf(s.cut)).toBe("auto");

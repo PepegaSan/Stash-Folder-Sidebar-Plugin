@@ -10,6 +10,7 @@ import type { Slot } from "./rhythm";
 import { SourceUsage } from "./usage";
 import { finish } from "./cooperate";
 import { SourceSpread, drawStart } from "./spread";
+import { MotionIndex, type MotionMatch } from "./matching";
 
 /** shuffle = seeded mix, interleave = round-robin over scenes, source = order as delivered. */
 export type PickOrder = "shuffle" | "interleave" | "source";
@@ -26,13 +27,13 @@ export interface FillOptions {
   seed: number;
   order: PickOrder;
   offset: OffsetMode;
-  /** The same scene not within the last 24 clips, the same performer preferably not within the last 4. */
+  /** Avoid repeats across up to 24 clips (adaptive in small motion-matched pools) and 4 for performers. */
   variety: boolean;
   /** 0..100: how often unused source ranges take priority. Missing in old saved runs = 100. */
   variance?: number;
   /** Take a clip from the part of its scene that matches the song's progress (±12 %). */
   followTimeline: boolean;
-  /** Experimental: spots whose motion speed fits the music's energy (needs speed maps). */
+  /** Choose scenes and in-points whose measured motion fits the music's energy. */
   paceMatch: boolean;
   speed: number;
   /** Slow motion in calm parts, faster in loud ones, a burst on drops. */
@@ -97,7 +98,7 @@ class Pool {
    * `reuse`: if nothing in line costs less than `threshold`, clips used before count too (less with every use) –
    * a fast scene has more than one fast spot, and on a long loud part the fast ones in line run out.
    */
-  take(cost: (it: MaterialItem) => number, reuse = false, threshold = REUSE_THRESHOLD, lookahead = LOOKAHEAD): MaterialItem {
+  take(cost: (it: MaterialItem) => number, reuse = false, threshold = REUSE_THRESHOLD, lookahead = LOOKAHEAD, smallMotionPool = false): MaterialItem {
     if (this.items.length === 1) return this.items[0];
     if (!this.queue.length) {
       this.queue = this.order === "shuffle" ? shuffle(this.items, this.rnd) : this.order === "interleave" ? interleave(this.items) : this.items.slice();
@@ -106,14 +107,16 @@ class Pool {
     let best = 0;
     let low = Infinity;
     for (let i = 0; i < Math.min(lookahead, this.queue.length); i++) {
-      const c = cost(this.queue[i]) + i * 1e-3; // (earlier in line wins ties)
+      const c = cost(this.queue[i]) + Math.min(i, LOOKAHEAD) * 1e-3; // (earlier in line wins ties)
       if (c < low) [low, best] = [c, i];
     }
     let pick: MaterialItem | null = null;
     if (reuse && low > threshold) {
       for (const [it, n] of this.uses) {
         if (this.queued.has(it)) continue;
-        const c = cost(it) + REUSE_PENALTY * n;
+        // In a small pool the absolute number of uses grows with song length. Keep preference for
+        // the unused queue, but never let that counter drown out all measured movement.
+        const c = cost(it) + REUSE_PENALTY * (smallMotionPool ? n / (n + 1) : n);
         if (c < low) [low, pick] = [c, it];
       }
     }
@@ -187,39 +190,34 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
   const recentPerformers: string[][] = [];
   const usage = new SourceUsage();
   const spread = new SourceSpread(pools.flat());
+  const motionIndex = o.paceMatch ? new MotionIndex(ctx.speedMaps, ctx.speedPct) : null;
+  const stageMotion = pools.map((pool) => motionIndex && pool.some((it) => motionIndex.has(it.snippet.sceneId)) ? motionIndex : null);
+  const smallMotionPools = queues.map((pool, i) => o.order === "shuffle" && pool.scenes > 2 && pool.scenes <= RECENT_SCENES &&
+    !!stageMotion[i]?.varied(pool.items.map((it) => it.snippet.sceneId)));
+  const matchRnd = mulberry32(o.seed ^ 0x6d617463);
   const seenPins = new Set<string>();
   // Independent of the pool/transition draws; turning up variance stays deterministic.
   const varianceRnd = mulberry32(o.seed ^ 0x6a09e667);
   const variance = clamp(Number.isFinite(o.variance) ? o.variance! : 100, 0, 100) / 100;
   for (const pin of pinned.flat()) usage.add(pin.sceneId, pin.sourceIn, pin.duration * pin.speed);
   const continued = new Map<string, number>();
+  const variesOffset = o.offset === "random" || o.followTimeline;
 
   const fresh = (sceneId: string, t: number, need: number) => usage.fresh(sceneId, t, need);
   const windowFor = (it: MaterialItem, need: number, slot: Slot): [number, number] => {
     const s = it.snippet;
-    const [a, b] = o.followTimeline ? timelineWindow(s.in, s.out, slot.progress) : [s.in, s.out];
+    const [a, b] = o.followTimeline && !it.fixedStart ? timelineWindow(s.in, s.out, slot.progress) : [s.in, s.out];
     // Keep the whole clip inside the snippet, even in the narrow window at a scene's end.
     const lo = Math.min(a, Math.max(s.in, s.out - need));
     return [lo, Math.max(b, lo + need)];
   };
-  const mapSpots = (it: MaterialItem, need: number, slot: Slot) => {
+  const fixedStart = (it: MaterialItem, need: number, protect: boolean) => {
     const s = it.snippet;
-    const win = windowFor(it, need, slot);
-    return (ctx.speedMaps[s.sceneId] ?? []).filter((x) => x.t >= win[0] && x.t + need <= Math.min(win[1], s.out) + EPS);
+    if (!it.fixedStart && o.offset === "start") return s.in;
+    const off = continued.get(s.id) ?? 0;
+    const start = s.in + (off + need <= s.out - s.in + EPS ? off : 0);
+    return it.fixedStart && protect && !fresh(s.sceneId, start, need) ? usage.free(s.sceneId, s.in, s.out, need)[0]?.[0] : start;
   };
-  // how far the best spot of an item is from the wanted pace (null = unknown)
-  const paceFit = (it: MaterialItem, need: number, slot: Slot): number | null => {
-    let d: number | null = null;
-    for (const x of mapSpots(it, need, slot)) {
-      const pct = ctx.speedPct(x.speed);
-      if (pct == null) continue;
-      const v = Math.abs(pct - slot.energy) + (fresh(it.snippet.sceneId, x.t, need) ? 0 : 0.5);
-      if (d == null || v < d) d = v;
-    }
-    return d;
-  };
-
-
   const out: Clip[][] = [];
   // what each field shows (scene, until when)
   const showing: Array<{ sceneId: string; until: number } | undefined> = [];
@@ -237,12 +235,30 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
       continue;
     }
     const others = new Set(showing.flatMap((x, g) => (x && g !== group && x.until > slot.start + EPS ? [x.sceneId] : [])));
-    const pool = queues[stages[k]] ?? queues[0];
+    const stage = queues[stages[k]] ? stages[k] : 0;
+    const pool = queues[stage];
+    const motion = stageMotion[stage];
+    const smallMotionPool = smallMotionPools[stage];
     const wantedSpeed = rampedSpeed(o, slot);
     const wantedNeed = slot.duration * wantedSpeed;
     const protect = variance > 0 && (variance === 1 || varianceRnd() < variance);
-    const variesOffset = o.offset === "random" || o.followTimeline || o.paceMatch;
     const varietyWindow = Math.min(RECENT_SCENES, Math.max(0, pool.scenes - 1));
+    const recent = varietyWindow ? recentScenes.slice(-varietyWindow) : [];
+    const lastPerformers = recentPerformers.slice(-RECENT_PERFORMERS);
+    // A strict (pool size - 1) cooldown forces an endless loop in the exact same order. Keep
+    // immediate repeats out, then let an excellent musical match outweigh an older appearance.
+    const cooldown = smallMotionPool ? Math.max(1, Math.floor(pool.scenes / 3)) : varietyWindow;
+    const matches = motion ? new Map<MaterialItem, MotionMatch | null>() : null;
+    const match = (cand: MaterialItem, need: number) => {
+      if (!matches || !motion) return null;
+      if (matches.has(cand)) return matches.get(cand);
+      const [lo, hi] = windowFor(cand, need, slot);
+      const fixed = cand.fixedStart || !variesOffset ? fixedStart(cand, need, protect) : undefined;
+      const result = cand.fixedStart && fixed == null ? null :
+        motion.best(cand.snippet.sceneId, lo, hi, need, fixed, slot, protect && (cand.fixedStart || variesOffset), usage, spread, matchRnd);
+      matches.set(cand, result);
+      return result;
+    };
     const it = pool.take((cand) => {
       let c = 0;
       const need = Math.min(wantedNeed, cand.snippet.out - cand.snippet.in);
@@ -251,10 +267,16 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
         if (!usage.hasFree(cand.snippet.sceneId, lo, hi, need)) c += 1000;
       }
       if (o.variety) {
-        if (recentScenes.slice(-varietyWindow).includes(cand.snippet.sceneId) && varietyWindow > 0) c += 100;
-        for (const perfs of recentPerformers.slice(-RECENT_PERFORMERS)) for (const id of cand.performers) if (perfs.includes(id)) c += 0.6;
+        const idx = recent.lastIndexOf(cand.snippet.sceneId);
+        if (idx >= 0) {
+          const age = recent.length - idx;
+          c += age <= cooldown ? 100 : 0.5 * (1 - age / (varietyWindow + 1));
+        }
+        for (const perfs of lastPerformers) for (const id of cand.performers) if (perfs.includes(id)) c += 0.6;
       }
-      if (o.paceMatch && !cand.fixedStart) c += 2.5 * (paceFit(cand, need, slot) ?? 0.3);
+      // Reserve short ranges for short slots when a longer range can play at the requested speed.
+      if (need < wantedNeed - EPS && o.order === "shuffle") c += 3 * (1 - need / wantedNeed);
+      if (motion) c += 2.5 * (match(cand, need)?.cost ?? 0.3);
       const src = slot.aspect || slot.shape ? p.sources[cand.snippet.sceneId] : undefined;
       if (src && src.width > 0 && src.height > 0) {
         if (slot.aspect) c += SHAPE_COST * Math.abs(Math.log(src.width / src.height / slot.aspect));
@@ -263,7 +285,7 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
       if (others.has(cand.snippet.sceneId)) c += ON_SCREEN;
       return c;
       // in a split screen, when only scenes on screen are left in line, clips used before count too
-    }, protect || o.paceMatch || others.size > 0, protect || o.paceMatch ? REUSE_THRESHOLD : ON_SCREEN - 1, protect ? Infinity : LOOKAHEAD);
+    }, protect || !!motion || others.size > 0, protect || motion ? REUSE_THRESHOLD : ON_SCREEN - 1, protect ? Infinity : LOOKAHEAD, smallMotionPool);
     const s = it.snippet;
     const len = s.out - s.in;
     // A short marker/range fills the slot by slowing down instead of spilling past its end.
@@ -271,33 +293,18 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
     const need = slot.duration * speed;
     let start = s.in;
 
-    if (it.fixedStart) {
-      // markers: from their start; re-used ones play on inside the marker
-      const off = continued.get(s.id) ?? 0;
-      start = s.in + (off + need <= len + EPS ? off : 0);
-      if (protect && !fresh(s.sceneId, start, need)) start = usage.free(s.sceneId, s.in, s.out, need)[0]?.[0] ?? usage.pick(s.sceneId, s.in, s.out, need, rnd);
+    if (it.fixedStart || !variesOffset) {
+      // Motion can rank these candidates, but must not move an explicit start or continuation.
+      start = fixedStart(it, need, protect) ?? usage.pick(s.sceneId, s.in, s.out, need, rnd);
       continued.set(s.id, start - s.in + need);
     } else {
       const [lo, hi] = windowFor(it, need, slot);
-      const spots = o.paceMatch ? mapSpots(it, need, slot) : [];
-      const measured = spots.filter((x) => ctx.speedPct(x.speed) != null && fresh(s.sceneId, x.t, need)).map((x) => x.t);
-      const windows = protect && variesOffset ? spread.windows(s.sceneId, lo, hi, need, usage, rnd, measured) : [];
-      const scored = spots
-        .map((x) => ({ x, pct: ctx.speedPct(x.speed) }))
-        .filter((c) => c.pct != null)
-        .filter((c) => !protect || fresh(s.sceneId, c.x.t, need))
-        .filter((c) => !windows.length || windows.some(([a, b]) => c.x.t >= a && c.x.t <= b))
-        .map((c) => ({ t: c.x.t, d: Math.abs(c.pct! - slot.energy) + (fresh(s.sceneId, c.x.t, need) ? 0 : 0.5) + rnd() * 0.12 }))
-        .sort((a, b) => a.d - b.d);
-      if (scored.length) start = scored[0].t;
-      else if (protect && variesOffset) {
+      const choice = match(it, need);
+      if (choice) start = choice.start;
+      else if (protect) {
+        const windows = spread.windows(s.sceneId, lo, hi, need, usage, rnd);
         start = windows.length ? drawStart(windows, rnd) : usage.pick(s.sceneId, lo, hi, need, rnd);
-      } else if (o.offset === "continue") {
-        const off = continued.get(s.id) ?? 0;
-        start = s.in + (off + need <= len + EPS ? off : 0);
-        continued.set(s.id, start - s.in + need);
-      } else if (o.offset === "random" || o.followTimeline) {
-        const [lo, hi] = windowFor(it, need, slot);
+      } else {
         const room = Math.max(0, Math.min(hi, s.out) - need - lo);
         start = lo + rnd() * room;
       }

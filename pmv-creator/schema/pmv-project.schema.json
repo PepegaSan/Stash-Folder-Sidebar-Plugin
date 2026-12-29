@@ -164,6 +164,7 @@
         "flash": { "type": "boolean", "description": "Blitz, wo ein Split-Screen beginnt oder endet (rosa auf einem Drop)." },
         "lines": { "type": "boolean", "description": "Die Trennlinien eines Split-Screens leuchten auf jedem Beat." },
         "pulseAmount": { "type": "number", "minimum": 0, "maximum": 1.5, "description": "Stärke des Zoom-Pulses (1 = wie im PMV Generator)." },
+        "musical": { "type": "boolean", "description": "Vordergrundeffekte nach Musik verteilen und Bildblitze freihalten." },
         "pulseOn": { "enum": ["beat", "2", "bar"], "description": "Zoom-Puls auf jedem Beat, auf Beat 1 und 3 oder auf jedem Takt (Drops immer)." },
         "words": { "type": "string", "maxLength": 2000, "description": "Wörter für den Text-Effekt, durch Kommas getrennt." }
       }

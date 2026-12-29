@@ -149,6 +149,11 @@ export interface SceneWithMarkers extends StashSceneCore {
   scene_markers?: StashMarker[];
 }
 
+export function sourceWindow(duration: number, skipPercent: number) {
+  const skip = Math.min(40, Math.max(0, skipPercent)) / 100;
+  return { in: duration * skip, out: duration * (1 - skip) };
+}
+
 export function sceneItems(scene: SceneWithMarkers, o: Pick<ClipOptions, "materialMode" | "preferMarkers" | "skipPercent" | "markerLength">): MaterialItem[] {
   const dur = scene.files[0]?.duration ?? 0;
   if (!(dur > 0)) return [];
@@ -157,10 +162,8 @@ export function sceneItems(scene: SceneWithMarkers, o: Pick<ClipOptions, "materi
   if (o.materialMode === "markers") {
     return markers.map((m) => ({ snippet: snippetFromMarker(m, scene.id, dur, o.markerLength), performers, fixedStart: true }));
   }
-  const skip = Math.min(40, Math.max(0, o.skipPercent)) / 100;
-  const a = dur * skip;
-  const b = dur * (1 - skip);
-  return [{ snippet: snippetFromRange(scene.id, a, b, sceneTitle(scene)), performers, fixedStart: false }];
+  const bounds = sourceWindow(dur, o.skipPercent);
+  return [{ snippet: snippetFromRange(scene.id, bounds.in, bounds.out, sceneTitle(scene)), performers, fixedStart: false }];
 }
 
 export function markerItem(m: StashMarker, scene: StashSceneCore, markerLength: number): MaterialItem {

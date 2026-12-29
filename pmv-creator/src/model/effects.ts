@@ -19,6 +19,8 @@ export const EFFECT_GROUPS: Array<[EffectGroup, EffectId[]]> = [
 export type PulseOn = "beat" | "2" | "bar";
 
 export type EffectSettings = Record<EffectId, boolean> & {
+  /** Choose one foreground accent at a time, following the music. Absent in older projects. */
+  musical?: boolean;
   /** Strength of the zoom pulse, 0 … 1.5 (1 = the PMV Generator's). */
   pulseAmount: number;
   pulseOn: PulseOn;
@@ -27,6 +29,7 @@ export type EffectSettings = Record<EffectId, boolean> & {
 };
 
 export const DEFAULT_EFFECTS: EffectSettings = {
+  musical: false,
   zoom: false,
   shake: false,
   stutter: false,

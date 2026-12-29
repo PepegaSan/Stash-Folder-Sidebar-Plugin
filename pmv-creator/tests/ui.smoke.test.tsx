@@ -407,6 +407,7 @@ describe("PMV Creator UI (mocked Stash)", () => {
 
   it("makes the generator's immediate new-clip default explicit, including when it is closed", async () => {
     await fire(byText("⚡ Generate PMV")!, new MouseEvent("click", { bubbles: true }));
+    expect($(".pmv-cut-count")?.textContent).toContain("planned sections");
     expect($(".pmv-gen")!.textContent).toContain("even if you close the generator");
     const variance = $('.pmv-gen input[aria-label="Clip variance"]') as HTMLInputElement;
     expect(variance.value).toBe("100");
@@ -418,6 +419,12 @@ describe("PMV Creator UI (mocked Stash)", () => {
     const advanced = $$(".pmv-gen label").find((el) => el.textContent?.includes("Advanced"))!.querySelector("input")!;
     await fire(advanced, new MouseEvent("click", { bubbles: true }));
     expect(($('.pmv-gen input[aria-label="Clip variance"]') as HTMLInputElement).value).toBe("65");
+    const tabs = $$(".pmv-gen-tabs button");
+    expect(tabs.map((item) => item.textContent)).toEqual(["Clips & selection", "Timing & target", "Effects & pictures"]);
+    await fire(tabs[2], new MouseEvent("click", { bubbles: true }));
+    expect($(".pmv-gen-cols:not([hidden])")!.textContent).toContain("Space out effect accents");
+    await fire(tabs[1], new MouseEvent("click", { bubbles: true }));
+    expect($(".pmv-gen-cols:not([hidden])")!.textContent).toContain("Cutting & style");
     await fire(advanced, new MouseEvent("click", { bubbles: true }));
     const slider = $$('.pmv-gen input[type="range"]').find((i) => i.getAttribute("max") === "2") as HTMLInputElement;
     await act(async () => {

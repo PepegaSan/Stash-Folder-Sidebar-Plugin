@@ -1,10 +1,25 @@
 # Testbericht: Erstnutzer-Durchlauf in echtem Stash
 
-**Aktuelle Ergänzung:** [Bilder und Stash-UI-Abgleich 0.9.25](#bilder-und-stash-ui-abgleich-0925). Die älteren Abschnitte bleiben als historische Nachweise erhalten.
+Der aktuelle Durchlauf prüft [Musik, Auswahl und Effekte in 0.9.26](#musik-auswahl-und-effekte-in-0926). Die älteren Abschnitte bleiben als historische Nachweise erhalten.
 
 **Stand:** 21.10.2026 · **Stash:** v0.31.1 (Windows, isolierte Zweitinstanz auf Port 9977, eigene Datenbank) · **Browser:** Edge 155 · **Material:** 26 Testvideos (22 Szenen, 15 s bis 2 h 24 min, H.264 und HEVC, 360p bis 1080p60), 17 angelegte Marker, 5 Tags, 2 Performer, ein synthetischer 128-BPM-Track.
 
 Die Umgebung lässt sich nachstellen mit [tests/e2e-stash/start-stash.ps1](../tests/e2e-stash/start-stash.ps1) (isolierte Instanz) und [tests/e2e-stash/sync-plugin.ps1](../tests/e2e-stash/sync-plugin.ps1) (Build → Plugin-Ordner → „Plugins neu laden“). Die Oberfläche wurde über Edge mit Remote-Debugging bedient; jeder Schritt wurde per Screenshot und DOM-Abfrage geprüft.
+
+## Musik, Auswahl und Effekte in 0.9.26
+
+Die lokale Prüfung lief mit einem isolierten Stash auf Port 9977 und Headless Edge. Für alle Messungen wurden synthetische Signale, Testbilder und Testvideos verwendet. Die Zahlen erlauben keine Aussage über die Trefferquote in einer persönlichen Bibliothek oder die Laufzeit auf einem Synology-NAS.
+
+| Prüfung | Beobachtung |
+|---|---|
+| Erkennung mit Dauerton und Zwischenschlägen | 90 und 165 BPM unter einem Dauerton wurden zuvor als 120 BPM erkannt. Die neue Messung traf beide Tempi mit höchstens 5 ms Phasenfehler. Bei hellen Zwischenschlägen erkannte sie 82 und 168 BPM, zuvor 164 und 112 BPM. |
+| Szenenwahl bei 100 % Varianz | Eine 120 Sekunden lange Modellquelle hatte abwechselnd schnelle und ruhige Zehnsekundenbereiche. Bei zwölf Seeds mit je zwölf Schnitten sank die Zahl der unpassenden Zuordnungen von 76 auf 0. Beide Versionen vermieden wiederverwendete Bereiche. |
+| Vordergrundeffekte | Bei 64 Clips und 120 BPM sank die Zahl gleichzeitig aktiver Vordergrundeffekte am Test-Drop von acht auf einen. Über alle 960 Frames blieb sie bei höchstens einem. Ein separater Test erhält die bisherigen Drop-Zeitpunkte für Altprojekte. |
+| Generator in beiden Hosts | Das 24-Sekunden-Signal mit 120 BPM ergab zwei Drops, acht geplante Hauptspurabschnitte bei „Langsam“ und 21 bei „Schnell“. Mit zwei Split-Screens entstanden 36 Clips. Die fehlende Vorschau wurde mit erlaubten Originalproben ergänzt. Abbrechen, erneutes Erzeugen und Speichern funktionierten. |
+| Gleicher Seed | Seed 319 ergab bei leerem und bei gefülltem Browser-Cache jeweils dieselben Quellen, Startzeiten, Längen, Abspielgeschwindigkeiten, Übergänge, Layouts und Effekte. |
+| Bedienung und Ausgabe | Neun Einstiege in klassischem Stash und Stash UI geprüft. Beide Dialogmodi bei 640, 800, 1024 und 1280 Pixel Breite ohne seitlichen Überlauf. Bild-Blöcke ließen sich verschieben, trimmen und wiederherstellen. Die Schnellaufnahme war in beiden Hosts erfolgreich. |
+
+`npx tsc --noEmit`, `npx vitest run` mit **364 Tests in 37 Dateien**, `npm run i18n:check` mit **1045 Einträgen ohne fehlende oder leere Übersetzungen**, beide Plugin-Builds und `python tests/backend_e2e.py` mit echtem FFmpeg waren erfolgreich.
 
 ## Bilder und Stash-UI-Abgleich 0.9.25
 
