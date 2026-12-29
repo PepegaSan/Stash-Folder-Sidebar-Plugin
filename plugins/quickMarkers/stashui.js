@@ -1,30 +1,14 @@
 // Quick Markers inside Stash UI (stash-pmv-plugins, extension API v2).
 // Stash UI imports /plugin/quickMarkers/assets/stashui.js and calls the default export.
 // Classic Stash never loads this file; quickMarkers.js is the classic-UI side.
-// The preset format and hotkeys match quickMarkers.js — keep both in sync.
-import "./guide.js?v=1.15.2";
+// Share the preset format and draft state with classic Stash.
+import "./guide.js?v=1.15.3";
 const Guide = globalThis.QuickMarkersGuide;
 
 const PLUGIN_ID = "quickMarkers";
 const ASSETS_PRESETS = "/plugin/" + PLUGIN_ID + "/assets/presets.json";
-const DEFAULT_INSTANT_KEY = "shift+m";
+const { parsePresetsJson, presetsToJson, defaultConfig } = Guide;
 const PRESET_SELECT_KEY_RE = /^shift\+[1-9]$/;
-
-const DEFAULT_PRESETS_CONFIG = {
-  defaultPresetIndex: 0,
-  presets: [
-    {
-      id: "compilation",
-      label: "Compilation",
-      primaryTag: "Compilation",
-      title: "Compilation",
-      rangeInKey: "shift+i",
-      rangeOutKey: "shift+o",
-      instantKey: "shift+m",
-      selectSlot: 1,
-    },
-  ],
-};
 
 const STRINGS_DE = {
   "Manage presets": "Presets verwalten",
@@ -65,6 +49,7 @@ const STRINGS_DE = {
   "Set In first ({key})": "Zuerst In setzen ({key})",
   "Marker: {label} ({range})": "Marker: {label} ({range})",
   "Marker was not saved.": "Marker wurde nicht gespeichert.",
+  "Settings were not saved.": "Einstellungen wurden nicht gespeichert.",
   "Last: {text}": "Zuletzt: {text}",
   'Tag "{name}" not found': "Tag „{name}“ nicht gefunden",
   "Create tag": "Tag anlegen",
@@ -199,110 +184,6 @@ const STRINGS_DE = {
   Cancel: "Abbrechen",
   Delete: "Löschen",
 };
-
-// ---------- Presets (same rules as quickMarkers.js) ----------
-
-function normalizeSelectSlot(value, index) {
-  if (value === null || value === "" || value === false || value === 0) return null;
-  if (value === undefined) return index < 9 ? index + 1 : null;
-  if (typeof value === "string") {
-    const trimmed = value.trim().toLowerCase();
-    if (!trimmed || trimmed === "none" || trimmed === "off") return null;
-    const fromKey = trimmed.match(/^shift\+([1-9])$/);
-    if (fromKey) return Number(fromKey[1]);
-    const asNum = Number(trimmed);
-    return asNum >= 1 && asNum <= 9 ? asNum : null;
-  }
-  const n = Number(value);
-  return n >= 1 && n <= 9 ? n : null;
-}
-
-function normalizeInstantKey(value) {
-  const key = String(value == null ? "" : value).trim().toLowerCase();
-  // Shift+1–9 are reserved for preset slots (select or create, depending on the view).
-  if (!key || PRESET_SELECT_KEY_RE.test(key)) return DEFAULT_INSTANT_KEY;
-  return key;
-}
-
-function normalizePresetTags(value, primaryTag) {
-  let list = [];
-  if (Array.isArray(value)) list = value.map((t) => String(t).trim());
-  else if (typeof value === "string" && value.trim()) list = value.split(",").map((t) => t.trim());
-  const primaryKey = String(primaryTag || "").trim().toLowerCase();
-  const seen = new Set();
-  return list.filter((name) => {
-    const key = name.toLowerCase();
-    if (!name || (primaryKey && key === primaryKey) || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-function parsePresetsJson(text) {
-  if (!text || !String(text).trim()) return null;
-  const parsed = JSON.parse(String(text));
-  const presets = Array.isArray(parsed.presets) ? parsed.presets : parsed;
-  if (!Array.isArray(presets) || !presets.length) throw new Error("presets must be a non-empty array");
-  const normalized = presets.map((p, index) => {
-    const label = (p.label || p.id || "Preset " + (index + 1)).trim();
-    const primaryTag = (p.primaryTag || p.tag || label).trim();
-    if (!primaryTag) throw new Error("preset " + label + ": primaryTag required");
-    return {
-      id: (p.id || String(index)).trim(),
-      label,
-      primaryTag,
-      tags: normalizePresetTags(p.tags, primaryTag),
-      title: (p.title || label).trim(),
-      rangeInKey: (p.rangeInKey || "shift+i").trim().toLowerCase(),
-      rangeOutKey: (p.rangeOutKey || "shift+o").trim().toLowerCase(),
-      instantKey: normalizeInstantKey(p.instantKey),
-      selectSlot: normalizeSelectSlot(p.selectSlot, index),
-    };
-  });
-  const claimed = {};
-  normalized.forEach((preset) => {
-    if (!preset.selectSlot) return;
-    if (claimed[preset.selectSlot]) preset.selectSlot = null;
-    else claimed[preset.selectSlot] = true;
-  });
-  let defaultIndex = typeof parsed.defaultPresetIndex === "number" ? parsed.defaultPresetIndex : 0;
-  if (defaultIndex < 0 || defaultIndex >= normalized.length) defaultIndex = 0;
-  // Keep the classic-only UI options so saving here does not drop them.
-  const extra = {};
-  ["panelPosition", "panelCollapsed", "touchControls"].forEach((k) => {
-    if (parsed[k] !== undefined && !Array.isArray(parsed)) extra[k] = parsed[k];
-  });
-  return Object.assign(extra, {
-    presets: normalized, defaultPresetIndex: defaultIndex,
-    panelView: ["guided", "classic", "instant"].includes(parsed.panelView) ? parsed.panelView : "guided",
-    showTransferTools: parsed.showTransferTools !== false,
-    showHotkeys: parsed.showHotkeys !== false,
-  });
-}
-
-function presetsToJson(config) {
-  const root = {
-    defaultPresetIndex: config.defaultPresetIndex,
-    panelView: config.panelView || "guided",
-    showTransferTools: config.showTransferTools !== false,
-    showHotkeys: config.showHotkeys !== false,
-    presets: config.presets.map((p) => {
-      const o = { id: p.id, label: p.label, primaryTag: p.primaryTag, title: p.title };
-      if (p.rangeInKey) o.rangeInKey = p.rangeInKey;
-      if (p.rangeOutKey) o.rangeOutKey = p.rangeOutKey;
-      if (p.instantKey) o.instantKey = p.instantKey;
-      o.selectSlot = p.selectSlot || null;
-      if (p.tags && p.tags.length) o.tags = p.tags;
-      return o;
-    }),
-  };
-  if (config.panelPosition && config.panelPosition !== "top-left") root.panelPosition = config.panelPosition;
-  if (typeof config.panelCollapsed === "boolean") root.panelCollapsed = config.panelCollapsed;
-  if (config.touchControls && config.touchControls !== "auto") root.touchControls = config.touchControls;
-  return JSON.stringify(root, null, 2);
-}
-
-const defaultConfig = () => parsePresetsJson(JSON.stringify(DEFAULT_PRESETS_CONFIG));
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -445,7 +326,8 @@ export default function setup(stashui) {
   async function saveConfig(config) {
     const cur = await readPluginSettings();
     const input = Object.assign({}, cur, { presetsJson: presetsToJson(config) });
-    await stashui.gql("mutation($id: ID!, $i: Map!) { configurePlugin(plugin_id: $id, input: $i) }", { id: PLUGIN_ID, i: input });
+    const saved = await stashui.gql("mutation($id: ID!, $i: Map!) { configurePlugin(plugin_id: $id, input: $i) }", { id: PLUGIN_ID, i: input });
+    if (saved?.configurePlugin == null) throw new Error(t("Settings were not saved."));
     configPromise = Promise.resolve(config);
     configSource = "settings";
     tagIdCache.clear();
@@ -456,17 +338,10 @@ export default function setup(stashui) {
   async function findTagId(name) {
     const key = name.toLowerCase();
     if (tagIdCache.has(key)) return tagIdCache.get(key);
-    const q = `query($f: FindFilterType, $tf: TagFilterType) { findTags(filter: $f, tag_filter: $tf) { tags { id name } } }`;
-    let tags = [];
-    for (const field of ["name", "aliases"]) {
-      const d = await stashui.gql(q, { f: { per_page: 25 }, tf: { [field]: { value: name, modifier: "EQUALS" } } });
-      tags = (d && d.findTags && d.findTags.tags) || [];
-      if (tags.length) break;
-    }
-    if (!tags.length) return null;
-    const exact = tags.find((tag) => tag.name.toLowerCase() === key) || tags[0];
-    tagIdCache.set(key, exact.id);
-    return exact.id;
+    const tag = await Guide.findExactTag(stashui.gql, name);
+    if (!tag?.id) return null;
+    tagIdCache.set(key, tag.id);
+    return tag.id;
   }
 
   // A missing tag offers "Create tag" in the message instead of failing silently.
@@ -583,7 +458,7 @@ export default function setup(stashui) {
         });
         if (!answer || !answer.ok) return;
       }
-      await mc.undoLastTransfer(stashui.gql);
+      await mc.undoLastTransfer(stashui.gql, rec.at);
       ui.toast(
         rec.restore.length
           ? t("{n} markers removed, {r} restored", { n: rec.ids.length, r: rec.restore.length })
@@ -594,6 +469,12 @@ export default function setup(stashui) {
     } catch (e) {
       ui.errorToast(e, "Quick Markers");
     }
+  }
+
+  // Changing the offset or selection would redraw the drawer and re-enable its submit button.
+  function lockTransferControls(body, go) {
+    go.disabled = true;
+    body.querySelectorAll("input, button").forEach((control) => (control.disabled = true));
   }
 
   async function openPasteDrawer(sceneId, reload) {
@@ -635,6 +516,7 @@ export default function setup(stashui) {
       go.disabled = !n;
     }
     body.querySelector("[data-offset]").addEventListener("input", (e) => {
+      if (e.target.disabled) return;
       offset = Number(e.target.value) || 0;
       update();
     });
@@ -646,8 +528,8 @@ export default function setup(stashui) {
     });
     d.el.querySelector("[data-cancel]").onclick = d.close;
     go.onclick = async () => {
-      go.disabled = true;
-      body.querySelectorAll("[data-qm-name], [data-qm-name-all]").forEach((b) => (b.disabled = true));
+      if (go.disabled) return;
+      lockTransferControls(body, go);
       try {
         const done = await syncTransfer(mc, [{ sceneId, plan }], (job, i, total) => (go.textContent = i + " / " + total));
         doneToast(t("{n} markers pasted", { n: done.added }), reload, done);
@@ -767,7 +649,7 @@ export default function setup(stashui) {
 
     body.addEventListener("change", (e) => {
       const id = e.target.dataset && e.target.dataset.pick;
-      if (id == null) return;
+      if (id == null || e.target.disabled) return;
       if (e.target.checked) picked.add(id);
       else picked.delete(id);
       paintList();
@@ -780,9 +662,9 @@ export default function setup(stashui) {
         return;
       }
       const b = e.target.closest("[data-pull]");
-      if (!b) return;
+      if (!b || b.disabled) return;
       const x = list.find((y) => y.scene.id === b.dataset.pull);
-      b.disabled = true;
+      lockTransferControls(body, go);
       try {
         const done = await syncTransfer(mc, [{ sceneId, plan: pullPlan(x) }]);
         doneToast(t("{n} markers pasted", { n: done.added }), reload, done);
@@ -793,8 +675,9 @@ export default function setup(stashui) {
       safeReload(reload);
     });
     go.onclick = async () => {
+      if (go.disabled) return;
       const targets = targetsOf(rows());
-      go.disabled = true;
+      lockTransferControls(body, go);
       try {
         const jobs = targets.map((x) => ({ sceneId: x.scene.id, plan: x.plan }));
         const done = await syncTransfer(mc, jobs, (job) => (go.textContent = job + 1 + " / " + targets.length));
@@ -1006,7 +889,7 @@ export default function setup(stashui) {
       if (s) s.textContent = text;
     };
 
-    async function run(jobs) {
+    async function run(jobs, group) {
       busy = true;
       paint();
       try {
@@ -1016,14 +899,26 @@ export default function setup(stashui) {
           ? t("{n} markers copied to {scenes}, {r} deleted", { n: done.added, r: done.removed, scenes })
           : t("{n} markers copied to {scenes}", { n: done.added, scenes });
         doneToast(message, load, done);
-        return true;
       } catch (e) {
         ui.errorToast(e, "Quick Markers");
-        return false;
-      } finally {
-        busy = false;
-        undo = mc.readUndo();
       }
+      // Keep the preview locked during the refresh, even after a partial failure.
+      // Otherwise a tab change or storage event can enable the stale controls.
+      if (group) {
+        try {
+          const fresh = await mc.reloadGroup(stashui.gql, group);
+          const i = groupOf(group.key);
+          if (i >= 0) groups[i] = fresh;
+          picked.delete(group.key);
+        } catch {
+          group = null;
+        }
+      }
+      busy = false;
+      if (!group) return load();
+      undo = mc.readUndo();
+      done = mc.readDone();
+      paint();
     }
 
     el.addEventListener("click", async (e) => {
@@ -1052,18 +947,7 @@ export default function setup(stashui) {
         paint();
       } else if (b.hasAttribute("data-go") && gi >= 0) {
         const g = groups[gi];
-        await run(jobsOf(g));
-        // Also after an error: part of it may be done, the group must show the real markers now.
-        try {
-          const fresh = await mc.reloadGroup(stashui.gql, g);
-          const i = groupOf(g.key);
-          if (i >= 0) groups[i] = fresh;
-          picked.delete(g.key);
-        } catch (err) {
-          load();
-          return;
-        }
-        paint();
+        await run(jobsOf(g), g);
       } else if (b.hasAttribute("data-bulk")) {
         const jobs = visible().slice(0, shown).flatMap(jobsOf);
         const r = sumRemove(jobs);
@@ -1077,7 +961,6 @@ export default function setup(stashui) {
         });
         if (!answer || !answer.ok) return;
         await run(jobs);
-        load();
       } else if (b.hasAttribute("data-undo")) {
         undoTransfer(load, true);
       } else if (b.hasAttribute("data-gen")) {
@@ -1146,8 +1029,9 @@ export default function setup(stashui) {
     }, { signal });
 
     // An undo, a transfer or a ticked-off group in another tab (or in the player) shows here too.
-    const onState = () => {
+    const onState = (event) => {
       if (!mc || busy) return;
+      if (event.key != null && event.key !== mc.UNDO_KEY && event.key !== mc.DONE_KEY) return;
       undo = mc.readUndo();
       done = mc.readDone();
       paint();
@@ -1366,7 +1250,12 @@ export default function setup(stashui) {
 
       const now = () => {
         const v = typeof ctx.time === "function" ? ctx.time() : ctx.video && ctx.video.currentTime;
-        return typeof v === "number" && !isNaN(v) ? v : null;
+        return Number.isFinite(v) && v >= 0 ? v : null;
+      };
+      const markerTime = () => {
+        const at = now();
+        if (at == null) { guideError = t("No video player active."); paint(); }
+        return at;
       };
       const presets = () => (config ? config.presets : []);
       const activeIndex = () => {
@@ -1420,6 +1309,7 @@ export default function setup(stashui) {
           ui.toast(t("Marker: {label} ({range})", { label: preset.label, range }), "ok");
           markerSaves.dispatchEvent(new CustomEvent("saved", { detail: { sceneId, marker } }));
         } catch (e) {
+          tagIdCache.clear();
           guideError = e.message || String(e);
           ui.errorToast(e, "Quick Markers");
         } finally {
@@ -1431,8 +1321,8 @@ export default function setup(stashui) {
 
       function onIn() {
         if (Guide.busy(sceneId)) return;
-        const at = now();
-        if (at == null) { guideError = t("No video player active."); paint(); return; }
+        const at = markerTime();
+        if (at == null) return;
         Guide.begin(sceneId, active(), at);
         restored = false;
         guideError = "";
@@ -1442,13 +1332,18 @@ export default function setup(stashui) {
         paint();
       }
 
-      function onOut() {
+      function onOut(guided = false) {
         const preset = active();
-        const at = now();
+        const at = markerTime();
         if (!preset || at == null) return;
         const start = Guide.draft(sceneId)?.start;
         if (start == null) {
           ui.toast(t("Set In first ({key})", { key: prettyKey(preset.rangeInKey) }), "error");
+          return;
+        }
+        if (guided && !Guide.canFinish(start, at)) {
+          guideError = t("Move to an end after the marked start. Your start stays saved.");
+          paint();
           return;
         }
         const from = Math.min(start, at);
@@ -1458,7 +1353,7 @@ export default function setup(stashui) {
       }
 
       function onInstant(preset) {
-        const at = now();
+        const at = markerTime();
         if (preset && at != null) create(preset, at, null);
       }
 
@@ -1473,14 +1368,8 @@ export default function setup(stashui) {
 
       function guidedAction() {
         if (Guide.busy(sceneId)) return;
-        const draft = Guide.draft(sceneId);
-        if (!draft) return onIn();
-        if (!Guide.canFinish(draft.start, now())) {
-          guideError = t("Move to an end after the marked start. Your start stays saved.");
-          paint();
-          return;
-        }
-        onOut();
+        if (Guide.draft(sceneId)) onOut(true);
+        else onIn();
       }
 
       // Runs before the player's own keys (capture on window), so Shift+I/O/M
@@ -1519,10 +1408,15 @@ export default function setup(stashui) {
 
       // While recording, the In button shows the running length of the range.
       function onTime() {
-        const span = el.querySelector("[data-qm-elapsed]");
+        const sidebar = el.querySelector("[data-qm-elapsed]");
+        const overlay = videoPanel?.querySelector("[data-qm-elapsed]");
+        if (!sidebar && !overlay) return;
         const start = Guide.draft(sceneId)?.start;
         const at = now();
-        if (span && start != null && at != null) span.textContent = formatTime(start) + " → " + formatTime(at);
+        if (start == null || at == null) return;
+        const range = formatTime(start) + " → " + formatTime(at);
+        if (sidebar) sidebar.textContent = range;
+        if (overlay) overlay.textContent = range;
       }
       if (ctx.video && ctx.video.addEventListener) ctx.video.addEventListener("timeupdate", onTime, { signal });
 
@@ -1599,6 +1493,7 @@ export default function setup(stashui) {
 
             </div>
           </div>`;
+        if (armed) onTime();
       }
 
       function onPanelClick(e) {
@@ -1630,9 +1525,11 @@ export default function setup(stashui) {
       // The clipboard can change in another tab (storage) or another section (CLIPBOARD_EVENT).
       let clip = null;
       let undo = null;
-      const readClip = () => {
+      const readClip = (event) => {
         markerCopy()
           .then((mc) => {
+            // Avoid replacing focused controls when unrelated storage changes in another tab.
+            if (event?.key != null && event.key !== mc.CLIPBOARD_KEY && event.key !== mc.UNDO_KEY) return;
             clip = mc.readClipboard();
             undo = mc.readUndo();
             paint();

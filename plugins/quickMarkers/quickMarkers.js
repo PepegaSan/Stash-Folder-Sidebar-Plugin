@@ -2,23 +2,14 @@
   "use strict";
 
   const PLUGIN_ID = "quickMarkers";
-  const PLUGIN_VERSION = "1.15.2";
+  const PLUGIN_VERSION = "1.15.3";
   const Guide = window.QuickMarkersGuide;
   const guideText = (en, de) => browserLang() === "de" ? de : en;
   const PANEL_OPEN_STORAGE_KEY = "quickMarkers.panelOpen";
   const PANEL_POS_STORAGE_KEY = "quickMarkers.panelPos";
   const TOUCH_BAR_OPEN_STORAGE_KEY = "quickMarkers.touchBarOpen";
   const TOUCH_HOST_CLASS = "quick-markers-touch-host";
-  const DEFAULT_INSTANT_KEY = "shift+m";
-  const PRESET_SELECT_KEY_RE = /^shift\+[1-9]$/;
-  const VALID_PANEL_POSITIONS = [
-    "top-left",
-    "top-right",
-    "bottom-left",
-    "bottom-right",
-    "hidden",
-  ];
-  const VALID_TOUCH_CONTROLS = ["auto", "on", "off"];
+  const { parsePresetsJson, presetsToJson, defaultConfig: getDefaultPresetsConfig } = Guide;
   const ASSETS_PRESETS = "/plugin/" + PLUGIN_ID + "/assets/presets.json";
   const MARKER_COPY_URL =
     "/plugin/" + PLUGIN_ID + "/assets/markerCopy.js?v=" + PLUGIN_VERSION;
@@ -41,9 +32,11 @@
   const libraries = PluginApi.libraries || {};
   const hooks = PluginApi.hooks || {};
   const StashService = utils.StashService;
-  const useFlatMarkerCreateVars = !!(
-    StashService && typeof StashService.useSceneMarkerCreate === "function"
-  );
+  // The generated mutation can also use flat variables when the StashService
+  // wrapper is absent. Older plugin hosts expose only an input-based hook.
+  const markerOperation = GQL.SceneMarkerCreateDocument?.definitions?.find(d => d.kind === "OperationDefinition");
+  const useFlatMarkerCreateVars = markerOperation?.variableDefinitions?.some(d => d.variable.name.value === "scene_id")
+    ?? (typeof StashService?.useSceneMarkerCreate === "function");
   const Mousetrap = libraries.Mousetrap;
 
   const useCreateMarkerHook =
@@ -86,38 +79,7 @@
     return Boundary;
   })();
 
-  const DEFAULT_PRESETS_CONFIG = {
-    defaultPresetIndex: 0,
-    panelPosition: "top-left",
-    panelCollapsed: false,
-    touchControls: "auto",
-    presets: [
-      {
-        id: "compilation",
-        label: "Compilation",
-        primaryTag: "Compilation",
-        title: "Compilation",
-        rangeInKey: "shift+i",
-        rangeOutKey: "shift+o",
-        instantKey: "shift+m",
-        selectSlot: 1,
-      },
-    ],
-  };
-
   console.info("[Quick Markers] loaded v" + PLUGIN_VERSION);
-
-  function normalizePanelPosition(value) {
-    const pos = String(value || "top-left")
-      .trim()
-      .toLowerCase();
-    return VALID_PANEL_POSITIONS.indexOf(pos) >= 0 ? pos : "top-left";
-  }
-
-  function normalizeTouchControls(value) {
-    const v = String(value || "auto").trim().toLowerCase();
-    return VALID_TOUCH_CONTROLS.indexOf(v) >= 0 ? v : "auto";
-  }
 
   function isTouchActive(setting) {
     if (setting === "on") return true;
@@ -175,13 +137,7 @@
       const raw = localStorage.getItem(PANEL_POS_STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (
-        parsed &&
-        typeof parsed.left === "number" &&
-        typeof parsed.top === "number" &&
-        !isNaN(parsed.left) &&
-        !isNaN(parsed.top)
-      ) {
+      if (Number.isFinite(parsed?.left) && Number.isFinite(parsed?.top)) {
         return { left: parsed.left, top: parsed.top };
       }
     } catch (e) {
@@ -230,28 +186,6 @@
     return null;
   }
 
-  function getDefaultPresetsConfig() {
-    return {
-      defaultPresetIndex: DEFAULT_PRESETS_CONFIG.defaultPresetIndex,
-      panelPosition: DEFAULT_PRESETS_CONFIG.panelPosition,
-      panelCollapsed: DEFAULT_PRESETS_CONFIG.panelCollapsed,
-      touchControls: DEFAULT_PRESETS_CONFIG.touchControls,
-      presets: DEFAULT_PRESETS_CONFIG.presets.map(function (p) {
-        return {
-          id: p.id,
-          label: p.label,
-          primaryTag: p.primaryTag,
-          tags: p.tags || [],
-          title: p.title,
-          rangeInKey: p.rangeInKey,
-          rangeOutKey: p.rangeOutKey,
-          instantKey: p.instantKey,
-          selectSlot: p.selectSlot != null ? p.selectSlot : 1,
-        };
-      }),
-    };
-  }
-
   const tagIdCache = new Map();
 
   function getPlayerTime() {
@@ -263,7 +197,7 @@
       const player = interactive.getPlayer();
       if (!player || typeof player.currentTime !== "function") return null;
       const t = player.currentTime();
-      return typeof t === "number" && !isNaN(t) ? t : null;
+      return Number.isFinite(t) && t >= 0 ? t : null;
     } catch (e) {
       return null;
     }
@@ -284,159 +218,6 @@
     const m = Math.floor(s / 60);
     const sec = s % 60;
     return m + ":" + String(sec).padStart(2, "0");
-  }
-
-  function normalizeSelectSlot(value, index) {
-    if (value === null || value === "" || value === false || value === 0) {
-      return null;
-    }
-    if (value === undefined) {
-      return index < 9 ? index + 1 : null;
-    }
-    if (typeof value === "string") {
-      const trimmed = value.trim().toLowerCase();
-      if (!trimmed || trimmed === "none" || trimmed === "off") return null;
-      const fromKey = trimmed.match(/^shift\+([1-9])$/);
-      if (fromKey) return Number(fromKey[1]);
-      const asNum = Number(trimmed);
-      if (asNum >= 1 && asNum <= 9) return asNum;
-      return null;
-    }
-    const n = Number(value);
-    if (n >= 1 && n <= 9) return n;
-    return null;
-  }
-
-  function selectSlotToKey(slot) {
-    return slot ? "shift+" + slot : "";
-  }
-
-  function normalizeInstantKey(value) {
-    const key = String(value == null ? "" : value)
-      .trim()
-      .toLowerCase();
-    // Shift+1–9 are reserved for preset slots (select or create, depending on the view).
-    if (!key || PRESET_SELECT_KEY_RE.test(key)) return DEFAULT_INSTANT_KEY;
-    return key;
-  }
-
-  function normalizePresetTags(value, primaryTag) {
-    let list = [];
-    if (Array.isArray(value)) {
-      list = value.map(function (t) {
-        return String(t).trim();
-      });
-    } else if (typeof value === "string" && value.trim()) {
-      list = value.split(",").map(function (t) {
-        return t.trim();
-      });
-    }
-    const primaryKey = String(primaryTag || "")
-      .trim()
-      .toLowerCase();
-    const seen = new Set();
-    return list
-      .filter(function (name) {
-        return !!name;
-      })
-      .filter(function (name) {
-        const key = name.toLowerCase();
-        if (primaryKey && key === primaryKey) return false;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-  }
-
-  function parsePresetsJson(text) {
-    if (!text || !String(text).trim()) return null;
-    const parsed = JSON.parse(String(text));
-    const presets = Array.isArray(parsed.presets) ? parsed.presets : parsed;
-    if (!Array.isArray(presets) || !presets.length) {
-      throw new Error("presets must be a non-empty array");
-    }
-    const normalized = presets.map(function (p, index) {
-      const label = (p.label || p.id || "Preset " + (index + 1)).trim();
-      const primaryTag = (p.primaryTag || p.tag || label).trim();
-      if (!primaryTag) throw new Error("preset " + label + ": primaryTag required");
-      return {
-        id: (p.id || String(index)).trim(),
-        label: label,
-        primaryTag: primaryTag,
-        tags: normalizePresetTags(p.tags, primaryTag),
-        title: (p.title || label).trim(),
-        // Default shared hotkeys; Shift+1–9 use preset slots.
-        rangeInKey: (p.rangeInKey || "shift+i").trim().toLowerCase(),
-        rangeOutKey: (p.rangeOutKey || "shift+o").trim().toLowerCase(),
-        instantKey: normalizeInstantKey(p.instantKey),
-        selectSlot: normalizeSelectSlot(p.selectSlot, index),
-      };
-    });
-    // Ensure select slots are unique (first preset wins).
-    const claimed = {};
-    normalized.forEach(function (preset) {
-      if (!preset.selectSlot) return;
-      if (claimed[preset.selectSlot]) {
-        preset.selectSlot = null;
-      } else {
-        claimed[preset.selectSlot] = true;
-      }
-    });
-    let defaultIndex = 0;
-    if (typeof parsed.defaultPresetIndex === "number") {
-      defaultIndex = parsed.defaultPresetIndex;
-    }
-    if (defaultIndex < 0 || defaultIndex >= normalized.length) defaultIndex = 0;
-    const panelPosition = normalizePanelPosition(parsed.panelPosition);
-    const panelCollapsed =
-      parsed.panelCollapsed === undefined || parsed.panelCollapsed === null
-        ? false
-        : !!parsed.panelCollapsed;
-    const touchControls = normalizeTouchControls(parsed.touchControls);
-    return {
-      presets: normalized,
-      defaultPresetIndex: defaultIndex,
-      panelView: ["guided", "classic", "instant"].includes(parsed.panelView) ? parsed.panelView : "guided",
-      showTransferTools: parsed.showTransferTools !== false,
-      showHotkeys: parsed.showHotkeys !== false,
-      panelPosition: panelPosition,
-      panelCollapsed: panelCollapsed,
-      touchControls: touchControls,
-    };
-  }
-
-  function presetsToJson(config) {
-    const root = {
-      defaultPresetIndex: config.defaultPresetIndex,
-      panelView: config.panelView || "guided",
-      showTransferTools: config.showTransferTools !== false,
-      showHotkeys: config.showHotkeys !== false,
-      presets: config.presets.map(function (p) {
-          const o = {
-            id: p.id,
-            label: p.label,
-            primaryTag: p.primaryTag,
-            title: p.title,
-          };
-          if (p.rangeInKey) o.rangeInKey = p.rangeInKey;
-          if (p.rangeOutKey) o.rangeOutKey = p.rangeOutKey;
-          if (p.instantKey) o.instantKey = p.instantKey;
-          if (p.selectSlot) o.selectSlot = p.selectSlot;
-          else o.selectSlot = null;
-          if (p.tags && p.tags.length) o.tags = p.tags;
-          return o;
-        }),
-    };
-    if (config.panelPosition && config.panelPosition !== "top-left") {
-      root.panelPosition = config.panelPosition;
-    }
-    if (typeof config.panelCollapsed === "boolean") {
-      root.panelCollapsed = config.panelCollapsed;
-    }
-    if (config.touchControls && config.touchControls !== "auto") {
-      root.touchControls = config.touchControls;
-    }
-    return JSON.stringify(root, null, 2);
   }
 
   function getPresetsFromSettings(plugins) {
@@ -491,57 +272,18 @@
    * Exact tag name (Stash compares case-insensitively), else an exact alias. Never a partial
    * match: that silently put a different tag on the marker ("Swap" → "Cum Swapping").
    */
-  function useResolveTagId() {
-    const [findTags] = GQL.useFindTagsLazyQuery({ fetchPolicy: "cache-first" });
-    const equalsModifier =
-      GQL.CriterionModifier && GQL.CriterionModifier.Equals
-        ? GQL.CriterionModifier.Equals
-        : "EQUALS";
-
-    return React.useCallback(
-      async function resolveTagId(tagName) {
-        const key = tagName.toLowerCase();
-        if (tagIdCache.has(key)) return tagIdCache.get(key);
-
-        async function queryTags(field) {
-          const tagFilter = {};
-          tagFilter[field] = { value: tagName, modifier: equalsModifier };
-          return findTags({
-            variables: {
-              filter: { per_page: 25 },
-              tag_filter: tagFilter,
-            },
-          });
-        }
-
-        let result = await queryTags("name");
-        let tags =
-          result.data && result.data.findTags && result.data.findTags.tags;
-
-        if (!tags || !tags.length) {
-          result = await queryTags("aliases");
-          tags =
-            result.data && result.data.findTags && result.data.findTags.tags;
-        }
-
-        if (!tags || !tags.length) {
-          throw new Error(
-            'Tag "' +
-              tagName +
-              '" not found. Create it under Tags or fix the preset (exact tag name or alias).'
-          );
-        }
-
-        const exact =
-          tags.find(function (t) {
-            return t.name.toLowerCase() === key;
-          }) || tags[0];
-
-        tagIdCache.set(key, exact.id);
-        return exact.id;
-      },
-      [findTags, equalsModifier]
-    );
+  async function resolveTagId(tagName) {
+    const key = tagName.toLowerCase();
+    if (tagIdCache.has(key)) return tagIdCache.get(key);
+    const tag = await Guide.findExactTag(gqlFetch, tagName);
+    if (tag?.id) {
+      tagIdCache.set(key, tag.id);
+      return tag.id;
+    }
+    throw new Error(guideText(
+      'Tag "' + tagName + '" not found. Create it under Tags or fix the preset (exact tag name or alias).',
+      'Tag „' + tagName + '“ wurde nicht gefunden. Lege ihn unter Tags an oder korrigiere den Namen oder Alias im Preset.'
+    ));
   }
 
   function useSafeToast() {
@@ -591,11 +333,14 @@
           });
       }
       read();
-      window.addEventListener("storage", read);
+      function onStorage(event) {
+        if (event.key == null || ["quickMarkers.clipboard", "quickMarkers.lastTransfer", "quickMarkers.syncDone"].includes(event.key)) read();
+      }
+      window.addEventListener("storage", onStorage);
       window.addEventListener(MARKER_CLIPBOARD_EVENT, read);
       return function () {
         cancelled = true;
-        window.removeEventListener("storage", read);
+        window.removeEventListener("storage", onStorage);
         window.removeEventListener(MARKER_CLIPBOARD_EVENT, read);
       };
     }, []);
@@ -897,6 +642,7 @@
             type: "number",
             step: "0.5",
             className: "form-control",
+            disabled: !!busy,
             value: offset,
             onChange: function (e) {
               setOffset(e.target.value);
@@ -1164,7 +910,7 @@
         React.createElement(
           "div",
           { className: "quick-markers-modal-footer" },
-          props.mode === "same" && RR.Link
+          props.mode === "same" && RR.Link && !busy
             ? React.createElement(
                 RR.Link,
                 {
@@ -1199,7 +945,6 @@
     const scene = props.scene;
     const Toast = useSafeToast();
     const { config, error: configError, ready: configReady } = usePresetsConfig();
-    const resolveTagId = useResolveTagId();
     const [activeIndex, setActiveIndex] = React.useState(0);
     const [inPoint, setInPoint] = React.useState(null);
     const [status, setStatus] = React.useState("");
@@ -1243,7 +988,7 @@
     );
 
     const touchEnabled =
-      !!config && isTouchActive(normalizeTouchControls(config.touchControls));
+      !!config && isTouchActive(config.touchControls);
 
     React.useEffect(
       function () {
@@ -1359,6 +1104,7 @@
         setStatus("");
         setGuideError("");
         setAdvanced(false);
+        setTransferMode(null);
         setSaving(Guide.busy(scene.id));
       },
       [scene.id]
@@ -1423,11 +1169,15 @@
             primary_tag_id: tagId,
             tag_ids: extraTagIds,
           };
-          await createMarker({
+          const result = await createMarker({
             variables: useFlatMarkerCreateVars
               ? markerVars
               : { input: markerVars },
           });
+          if (result?.errors?.length) throw new Error(result.errors.map(e => e.message).join("; "));
+          if (!(result?.data ?? result)?.sceneMarkerCreate?.id) {
+            throw new Error(guideText("Stash did not confirm the marker. Check the marker list before retrying.", "Stash hat den Marker nicht bestätigt. Prüfe vor einem neuen Versuch die Markerliste."));
+          }
 
           const rangeMsg =
             to != null
@@ -1437,13 +1187,14 @@
           Toast.success("Marker: " + preset.label + " (" + rangeMsg + ")");
           return true;
         } catch (err) {
+          tagIdCache.clear();
           if (currentScene.current === scene.id) setGuideError(formatError(err));
           throw err;
         } finally {
           Guide.unlock(scene.id);
         }
       },
-      [createMarker, resolveTagId, scene.id, Toast]
+      [createMarker, scene.id, Toast]
     );
 
     const onInstant = React.useCallback(
@@ -1481,8 +1232,7 @@
     );
 
     const onRangeOut = React.useCallback(
-      async function (preset) {
-        const t = getPlayerTime();
+      async function (preset, t = getPlayerTime()) {
         if (t == null) {
           Toast.error("No video player active.");
           return;
@@ -1541,7 +1291,7 @@
           const rec = mc.readUndo();
           if (!rec) return;
           if (!window.confirm(undoQuestion(rec))) return;
-          await mc.undoLastTransfer(mc.gqlFetch);
+          await mc.undoLastTransfer(mc.gqlFetch, rec.at);
           refreshClassicViews();
           Toast.success(undoDoneText(rec));
         } catch (e) {
@@ -1574,103 +1324,44 @@
       function () {
         if (!configReady || !config || !scene) return;
 
-        const keysToUnbind = [];
+        if (!Mousetrap || typeof Mousetrap.bind !== "function") return;
 
-        if (!Mousetrap || typeof Mousetrap.bind !== "function") {
-          return function () {};
-        }
-
+        // Mousetrap replaces existing bindings. Give the active preset's In/Out
+        // precedence over instant shortcuts from other presets, as in Stash UI.
+        const keysToUnbind = new Set();
         function bind(key, fn) {
-          if (!key) return;
-          keysToUnbind.push(key);
+          if (!key || keysToUnbind.has(key)) return;
+          keysToUnbind.add(key);
           Mousetrap.bind(key, function (e) {
-            if (e && e.preventDefault) e.preventDefault();
-            if (e && e.repeat) return false;
-            fn(e);
+            if (transferMode || e?.target?.closest?.("input, textarea, select, [contenteditable], [role=dialog]")) return;
+            e?.preventDefault?.();
+            if (!e?.repeat) fn();
             return false;
           });
         }
 
-        if (activePreset) {
-          // Shared In/Out + Instant apply to the active preset.
-          if (activePreset.rangeInKey) {
-            bind(activePreset.rangeInKey, function (e) {
-              if (e && e.preventDefault) e.preventDefault();
-              onRangeIn(activePreset);
-            });
-          }
-          if (activePreset.rangeOutKey) {
-            bind(activePreset.rangeOutKey, function (e) {
-              if (e && e.preventDefault) e.preventDefault();
-              onRangeOut(activePreset);
-            });
-          }
-          if (
-            activePreset.instantKey &&
-            !PRESET_SELECT_KEY_RE.test(activePreset.instantKey)
-          ) {
-            bind(activePreset.instantKey, function (e) {
-              if (e && e.preventDefault) e.preventDefault();
-              onInstant(activePreset);
-            });
-          }
-        }
-
-        // Slot keys create immediately only in Instant only; other views select.
-        const slotToIndex = {};
-        config.presets.forEach(function (preset, index) {
-          const slot = normalizeSelectSlot(preset.selectSlot, index);
-          if (!slot || slotToIndex[slot] != null) return;
-          slotToIndex[slot] = index;
-        });
-        for (let n = 1; n <= 9; n++) {
-          (function (slot) {
-            const presetIndex = slotToIndex[slot];
-            if (presetIndex == null) return;
-            bind("shift+" + slot, function (e) {
-              if (e && e.preventDefault) e.preventDefault();
-              if (config.panelView === "instant") onInstant(config.presets[presetIndex]);
-              else selectPreset(presetIndex);
-            });
-          })(n);
-        }
-
-        // Optional custom instant keys on other presets (must not be Shift+1–9).
-        config.presets.forEach(function (preset) {
-          if (!preset.instantKey) return;
-          if (PRESET_SELECT_KEY_RE.test(preset.instantKey)) return;
-          if (activePreset && preset.id === activePreset.id) return;
-          if (
-            activePreset &&
-            preset.instantKey === activePreset.instantKey
-          ) {
-            return;
-          }
-          bind(preset.instantKey, function (e) {
-            if (e && e.preventDefault) e.preventDefault();
-            onInstant(preset);
-          });
-        });
-
-        // Reserve Shift+M for repeat in Instant only, even with custom instant keys.
         if (config.panelView === "instant") {
           bind("shift+m", function () {
             const preset = Guide.instantPreset(config);
             if (preset) onInstant(preset);
           });
         }
+        if (activePreset) {
+          bind(activePreset.rangeInKey, () => onRangeIn(activePreset));
+          bind(activePreset.rangeOutKey, () => onRangeOut(activePreset));
+          bind(activePreset.instantKey, () => onInstant(activePreset));
+        }
+        bind("shift+]", () => selectPreset(i => (i + 1) % config.presets.length));
+        bind("shift+[", () => selectPreset(i => (i - 1 + config.presets.length) % config.presets.length));
 
-        bind("shift+]", function (e) {
-          if (e && e.preventDefault) e.preventDefault();
-          selectPreset(function (i) {
-            return (i + 1) % config.presets.length;
-          });
-        });
-        bind("shift+[", function (e) {
-          if (e && e.preventDefault) e.preventDefault();
-          selectPreset(function (i) {
-            return (i - 1 + config.presets.length) % config.presets.length;
-          });
+        config.presets.forEach(function (preset, index) {
+          if (preset.selectSlot) {
+            bind("shift+" + preset.selectSlot, function () {
+              if (config.panelView === "instant") onInstant(preset);
+              else selectPreset(index);
+            });
+          }
+          bind(preset.instantKey, () => onInstant(preset));
         });
 
         return function () {
@@ -1680,7 +1371,7 @@
           });
         };
       },
-      [config, configReady, scene, activePreset, onInstant, onRangeIn, onRangeOut]
+      [config, configReady, scene, activePreset, onInstant, onRangeIn, onRangeOut, transferMode]
     );
 
     if (!configReady || !config || !activePreset) return null;
@@ -1692,15 +1383,16 @@
     const showHotkeys = config.showHotkeys !== false;
     const actionTitle = (label, key) => label + (showHotkeys ? " (" + (key || "—") + ")" : "");
 
-    const panelPosition = normalizePanelPosition(
-      config.panelPosition || "top-left"
-    );
+    const panelPosition = config.panelPosition;
+    // Percentages in translate() refer to the panel itself. Keep every edge
+    // visible after a resize or expansion without overwriting the user's drop.
     var panelStyle = panelPos
       ? {
-          left: panelPos.left + "px",
-          top: panelPos.top + "px",
+          left: 0,
+          top: 0,
           right: "auto",
           bottom: "auto",
+          transform: "translate(clamp(0px, " + panelPos.left + "px, 100vw - 100%), clamp(0px, " + panelPos.top + "px, 100vh - 100%))",
         }
       : undefined;
 
@@ -1710,11 +1402,12 @@
       storePanelOpen(true);
       const draft = Guide.draft(scene.id);
       if (!draft) { onRangeIn(activePreset); return; }
-      if (!Guide.canFinish(draft.start, getPlayerTime())) {
+      const end = getPlayerTime();
+      if (!Guide.canFinish(draft.start, end)) {
         setGuideError(guideText("Move to an end after the marked start. Your start stays saved.", "Gehe zu einem Ende nach dem markierten Anfang. Dein Anfang bleibt erhalten."));
         return;
       }
-      onRangeOut(draft.preset);
+      onRangeOut(draft.preset, end);
     }
 
     function pauseDraft() {
@@ -1959,8 +1652,8 @@
                     { className: "quick-markers-presets" },
                     config.presets.map(function (preset, index) {
                       const isActive = index === activeIndex;
-                      const slot = normalizeSelectSlot(preset.selectSlot, index);
-                      const selectKey = selectSlotToKey(slot);
+                      const slot = preset.selectSlot;
+                      const selectKey = slot ? "shift+" + slot : "";
                       return React.createElement(
                         "button",
                         {
@@ -2375,17 +2068,15 @@
             (done.removed ? ", " + done.removed + " deleted" : "") + (done.at ? " — Undo at the top of this page" : "")
         );
         warnNoUndo(Toast, done);
-        return true;
       } catch (e) {
         Toast.error(formatError(e));
-        return false;
-      } finally {
-        setBusy("");
       }
     }
 
     async function onCopyGroup(g) {
       await run(jobsOf(g));
+      // The old preview is stale until this read completes. Keep filters and
+      // source choices locked so the response cannot overwrite a newer plan.
       try {
         replaceGroup(await mc.reloadGroup(mc.gqlFetch, g));
         setPicked(function (p) {
@@ -2394,7 +2085,9 @@
           return next;
         });
       } catch (e) {
-        load();
+        await load();
+      } finally {
+        setBusy("");
       }
     }
 
@@ -2408,7 +2101,8 @@
       );
       if (!ok) return;
       await run(jobs);
-      load();
+      await load();
+      setBusy("");
     }
 
     async function onUndo() {
@@ -2417,7 +2111,7 @@
       if (!window.confirm(undoQuestion(rec))) return;
       try {
         setBusy("…");
-        await mc.undoLastTransfer(mc.gqlFetch);
+        await mc.undoLastTransfer(mc.gqlFetch, rec.at);
         Toast.success(undoDoneText(rec));
         refreshClassicViews();
       } catch (e) {
@@ -3063,10 +2757,16 @@
                 return { config: getDefaultPresetsConfig(), source: "defaults" };
               },
               save: async function (config) {
-                latest.current.settings.savePluginSettings(PLUGIN_ID, {
+                const settings = latest.current.settings;
+                const pending = settings.savePluginSettings(PLUGIN_ID, {
+                  ...settings.plugins?.[PLUGIN_ID],
                   presetsJson: presetsToJson(config),
                 });
+                // Classic Stash queues changes and displays its own result.
+                // Hosts that return a promise let us handle rejection here.
+                await pending;
                 tagIdCache.clear();
+                return { hostNotifies: pending == null };
               },
               parseJson: parsePresetsJson,
               toJson: presetsToJson,

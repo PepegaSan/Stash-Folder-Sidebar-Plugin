@@ -84,11 +84,19 @@ export async function loadScene(gql, sceneId) {
 
 // ---------- Clipboard ----------
 
+function validClipboardMarker(m) {
+  return Number.isFinite(m?.seconds) && (m.end_seconds == null || Number.isFinite(m.end_seconds)) &&
+    m.primaryTag?.id != null && typeof m.title === "string" &&
+    Array.isArray(m.tags) && m.tags.every(t => t?.id != null);
+}
+
 export function readClipboard() {
   try {
     const raw = localStorage.getItem(CLIPBOARD_KEY);
     const data = raw ? JSON.parse(raw) : null;
-    return data && Array.isArray(data.markers) && data.markers.length ? data : null;
+    if (!Array.isArray(data?.markers) || !data.markers.length) return null;
+    // Reject the whole preview if a damaged clipboard cannot be copied safely.
+    return data.markers.every(validClipboardMarker) ? data : null;
   } catch (e) {
     return null;
   }
@@ -110,6 +118,7 @@ export const clearClipboard = () => writeClipboard(null);
 export async function copySceneMarkers(gql, sceneId) {
   const scene = await loadScene(gql, sceneId);
   if (!scene.markers.length) throw new Error("This scene has no markers to copy.");
+  if (!scene.markers.every(validClipboardMarker)) throw new Error("A marker is missing a valid time or tag. The clipboard is unchanged.");
   const data = {
     v: 1,
     sceneId: scene.id,
@@ -227,6 +236,7 @@ export function planRemove(plan, target) {
 
 function markerInput(sceneId, item) {
   const m = item.marker;
+  if (!m.primaryTag?.id) throw new Error("Cannot copy a marker without a primary tag.");
   const input = {
     scene_id: String(sceneId),
     title: m.title,
@@ -238,24 +248,35 @@ function markerInput(sceneId, item) {
   return input;
 }
 
-// Deletes markers by id; when the batch call fails (some gone already), one by one.
-// → the ids that were really deleted (a marker that is gone already is not one of them).
-async function destroyMarkers(gql, ids) {
-  if (!ids.length) return [];
+// A batch can fail if some markers were deleted by hand. Check which IDs still
+// exist before retrying individually. Never treat a network failure as "already gone".
+async function destroyMarkers(gql, ids, sceneIds) {
+  if (!ids.length) return { deleted: [] };
   try {
-    await gql("mutation($ids: [ID!]!) { sceneMarkersDestroy(ids: $ids) }", { ids });
-    return ids.slice();
+    const data = await gql("mutation($ids: [ID!]!) { sceneMarkersDestroy(ids: $ids) }", { ids });
+    if (data?.sceneMarkersDestroy === true) return { deleted: ids };
   } catch (e) {
-    const done = [];
-    for (const id of ids) {
-      try {
-        await gql("mutation($id: ID!) { sceneMarkerDestroy(id: $id) }", { id });
-        done.push(id);
-      } catch (err) {
-        /* already deleted */
-      }
+    // Older servers may only support single deletes.
+  }
+  const deleted = [];
+  let pending = ids;
+  try {
+    const present = new Set();
+    for (const id of new Set(sceneIds)) {
+      const data = await gql("query($id: ID!) { findScene(id: $id) { scene_markers { id } } }", { id: String(id) });
+      if (data?.findScene === null) continue;
+      for (const m of data.findScene.scene_markers) present.add(String(m.id));
     }
-    return done;
+    pending = ids.filter((id) => present.has(String(id)));
+    for (const id of pending) {
+      const data = await gql("mutation($id: ID!) { sceneMarkerDestroy(id: $id) }", { id });
+      if (data?.sceneMarkerDestroy !== true) throw new Error("Could not delete marker " + id + ".");
+      deleted.push(id);
+    }
+    return { deleted };
+  } catch (error) {
+    // Keep confirmed changes undoable even if a later request fails.
+    return { deleted, pending: pending.slice(deleted.length), error };
   }
 }
 
@@ -266,14 +287,30 @@ async function destroyMarkers(gql, ids) {
  */
 export async function removeMarkers(gql, sceneId, markers, removed) {
   const list = markers.filter((m) => m.id && m.primaryTag);
-  const gone = await destroyMarkers(gql, list.map((m) => m.id));
-  const deleted = list.filter((m) => gone.indexOf(m.id) >= 0);
-  if (removed) deleted.forEach((m) => removed.push(markerInput(sceneId, { marker: m, seconds: m.seconds, end_seconds: m.end_seconds })));
+  // Build the undo inputs before any destructive requests.
+  const backups = removed && new Map(list.map((m) => [
+    m.id, markerInput(sceneId, { marker: m, seconds: m.seconds, end_seconds: m.end_seconds }),
+  ]));
+  const { deleted, error } = await destroyMarkers(gql, list.map((m) => m.id), [sceneId]);
+  if (removed) deleted.forEach((id) => removed.push(backups.get(id)));
+  if (error) throw error;
   return deleted.length;
 }
 
 const sameTags = (a, b) =>
   a.tags.map((t) => t.id).sort().join(",") === b.tags.map((t) => t.id).sort().join(",");
+
+// The half-second tolerance is for deduplication only. Even small timing
+// edits after the preview must protect a marker from deletion.
+function unchangedMarkers(markers, fresh) {
+  if (!markers?.length) return [];
+  const current = new Map(fresh.markers.map((x) => [x.id, x]));
+  return markers.filter((m) => {
+    const x = current.get(m.id);
+    return x && x.seconds === m.seconds && x.end_seconds === m.end_seconds &&
+      x.primaryTag?.id === m.primaryTag?.id && x.title === m.title && sameTags(x, m);
+  });
+}
 
 /**
  * A job planned on data loaded earlier, checked against the scene as it is now (`fresh`, from
@@ -287,10 +324,7 @@ export function recheckJob(job, fresh) {
       ? Object.assign({}, p, { status: "exists" })
       : p
   );
-  const remove = (job.remove || []).filter((m) =>
-    fresh.markers.some((x) => x.id === m.id && sameMarker(x, m) && x.title === m.title && sameTags(x, m))
-  );
-  return { plan, remove };
+  return { plan, remove: unchangedMarkers(job.remove, fresh) };
 }
 
 export const createWithGql = (gql) => (input) =>
@@ -298,8 +332,9 @@ export const createWithGql = (gql) => (input) =>
 
 // The id of a created marker, from a plain GraphQL answer or an Apollo mutation result.
 function createdId(result) {
-  const data = result && (result.sceneMarkerCreate ? result : result.data);
-  return data && data.sceneMarkerCreate ? String(data.sceneMarkerCreate.id) : null;
+  const id = (result?.data ?? result)?.sceneMarkerCreate?.id;
+  if (id == null || id === "") throw new Error("Stash did not confirm marker creation.");
+  return String(id);
 }
 
 /**
@@ -308,13 +343,23 @@ function createdId(result) {
  * the new marker ids (also when a later one fails, so they can still be undone). → number created.
  */
 export async function applyPlan(create, sceneId, plan, onProgress, created) {
-  const items = plan.filter((p) => p.status === "new" && p.marker.primaryTag);
+  const items = plan.filter((p) => p.status === "new");
   for (let i = 0; i < items.length; i++) {
     const id = createdId(await create(markerInput(sceneId, items[i]), i === items.length - 1));
-    if (created && id) created.push(id);
+    if (created) created.push(id);
     if (onProgress) onProgress(i + 1, items.length);
   }
   return items.length;
+}
+
+// Keep rechecking, writing and recording undo together, also when the same
+// dialog is open in another tab. Without Web Locks, serialize within this page.
+let transferQueue = Promise.resolve();
+function withTransferLock(action) {
+  if (window.navigator?.locks) return window.navigator.locks.request(UNDO_KEY, action);
+  const task = transferQueue.then(action);
+  transferQueue = task.catch(() => {});
+  return task;
 }
 
 /**
@@ -326,18 +371,32 @@ export async function applyPlan(create, sceneId, plan, onProgress, created) {
  * → { added, removed, at } — at: the undo record of this transfer (readUndo().at), null when
  *   nothing changed or the browser could not store it.
  */
-export async function syncScenes(gql, create, jobs, onProgress) {
+export function syncScenes(gql, create, jobs, onProgress) {
+  return withTransferLock(() => runSync(gql, create, jobs, onProgress));
+}
+
+async function runSync(gql, create, jobs, onProgress) {
   const created = [];
   const restore = [];
+  const changed = new Set();
   let at = null;
   try {
     for (let i = 0; i < jobs.length; i++) {
-      const job = recheckJob(jobs[i], await loadScene(gql, jobs[i].sceneId));
-      await applyPlan(create, jobs[i].sceneId, job.plan, (done, total) => onProgress && onProgress(i, done, total), created);
-      if (job.remove.length) await removeMarkers(gql, jobs[i].sceneId, job.remove, restore);
+      const sceneId = String(jobs[i].sceneId);
+      const job = recheckJob(jobs[i], await loadScene(gql, sceneId));
+      const added = await applyPlan(create, sceneId, job.plan, (done, total) => {
+        changed.add(sceneId);
+        if (onProgress) onProgress(i, done, total);
+      }, created);
+      if (job.remove.length) {
+        // Creating a long list can take a while. Preserve any edits made during that time.
+        const remove = added ? unchangedMarkers(job.remove, await loadScene(gql, sceneId)) : job.remove;
+        await removeMarkers(gql, sceneId, remove, restore);
+      }
     }
   } finally {
-    at = rememberTransfer(created, jobs.map((j) => j.sceneId), restore);
+    for (const m of restore) changed.add(m.scene_id);
+    at = rememberTransfer(created, Array.from(changed), restore);
   }
   return { added: created.length, removed: restore.length, at };
 }
@@ -354,7 +413,7 @@ export function rememberTransfer(ids, sceneIds, restore) {
   ids = ids || [];
   restore = restore || [];
   if (!ids.length && !restore.length) return null;
-  const at = Date.now();
+  const at = Math.max(Date.now(), (readUndo()?.at || 0) + 1);
   try {
     localStorage.setItem(UNDO_KEY, JSON.stringify({ ids, restore, sceneIds: sceneIds.map(String), at }));
   } catch (e) {
@@ -378,7 +437,8 @@ function dropUndo() {
 export function readUndo() {
   try {
     const rec = JSON.parse(localStorage.getItem(UNDO_KEY) || "null");
-    if (!rec || !Array.isArray(rec.ids) || !(Date.now() - rec.at < UNDO_MAX_AGE)) return null;
+    if (!rec || !Array.isArray(rec.ids) || !Array.isArray(rec.sceneIds) || !rec.sceneIds.length ||
+        !Number.isSafeInteger(rec.at) || Date.now() - rec.at >= UNDO_MAX_AGE) return null;
     rec.restore = Array.isArray(rec.restore) ? rec.restore : [];
     return rec.ids.length || rec.restore.length ? rec : null;
   } catch (e) {
@@ -393,13 +453,16 @@ let undoRunning = null;
 
 // Deletes the markers of the last transfer and creates the ones it deleted again.
 // → the undone record (null if there was none). A second call while one runs gets the same promise.
-export function undoLastTransfer(gql) {
-  if (!undoRunning) undoRunning = runUndo(gql).finally(() => (undoRunning = null));
+export function undoLastTransfer(gql, expectedAt) {
+  if (!undoRunning) undoRunning = withTransferLock(() => runUndo(gql, expectedAt)).finally(() => (undoRunning = null));
   return undoRunning;
 }
 
-async function runUndo(gql) {
+async function runUndo(gql, expectedAt) {
   const rec = readUndo();
+  if (expectedAt != null && rec?.at !== expectedAt) {
+    throw new Error("The last transfer changed. Please check it before undoing.");
+  }
   if (!rec) return null;
   // Taken off first: a second click or another tab finds nothing, instead of restoring twice.
   dropUndo();
@@ -407,16 +470,19 @@ async function runUndo(gql) {
   let ids = rec.ids;
   try {
     // Some may be gone already (deleted by hand): destroyMarkers then deletes the rest one by one.
-    await destroyMarkers(gql, ids);
-    ids = [];
+    const result = await destroyMarkers(gql, ids, rec.sceneIds);
+    ids = result.pending || [];
+    if (result.error) throw result.error;
     const create = createWithGql(gql);
     while (restore.length) {
-      await create(restore[0]);
+      createdId(await create(restore[0]));
       restore.shift();
     }
     return rec;
   } catch (e) {
     // What is left can be undone again — without the markers restored already.
+    // Another tab without Web Locks may have saved a newer transfer.
+    if (readUndo()) throw e;
     try {
       localStorage.setItem(UNDO_KEY, JSON.stringify(Object.assign({}, rec, { ids, restore })));
       window.dispatchEvent(new Event(CLIPBOARD_EVENT));

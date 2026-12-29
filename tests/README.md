@@ -2,10 +2,10 @@
 
 No test connects to a running Stash or writes markers into a library.
 
-Run the storage and range checks with Node:
+Run the draft, preset, transfer, settings and Stash UI checks with Node 24.
 
 ```powershell
-node --test tests/quickMarkers.guide.test.cjs
+node --test tests/quickMarkers.guide.test.cjs tests/quickMarkers.presets.test.cjs tests/quickMarkers.markerCopy.test.cjs tests/quickMarkers.settings.test.cjs tests/quickMarkers.stashui.test.cjs
 ```
 
 The browser checks need Playwright. Install it in your development environment,

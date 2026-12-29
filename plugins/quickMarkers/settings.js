@@ -5,11 +5,12 @@
 //   mountSettings(el, {
 //     theme: "classic" | "stashui", lang: "de" | "en", t?(text, vars), version,
 //     gql(query, vars) → data, toast(text, "ok" | "error"), confirm?({ title, text, ok, danger }) → bool,
-//     load() → { config, source: "settings" | "file" | "defaults" }, save(config),
+//     load() → { config, source: "settings" | "file" | "defaults" }, save(config) → { hostNotifies? } | void,
 //     parseJson(text) → config, toJson(config) → text,
 //   }) → { destroy() }
 
 const SLOTS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const NEW_PRESET = Symbol("new preset"); // "new" is also a valid (and auto-generated) preset id
 const SELECT_KEY_RE = /^shift\+[1-9]$/;
 const DEFAULT_KEYS = { rangeInKey: "shift+i", rangeOutKey: "shift+o", instantKey: "shift+m" };
 const KEY_FIELDS = [
@@ -179,11 +180,13 @@ export function mountSettings(el, env) {
   let dragging = false; // a row is being dragged: drawing waits until it is dropped
   let paintLater = false;
   let saveChain = Promise.resolve();
+  let confirmed = null;
+  let recovery = null; // latest failed form input until a queued save succeeds or the queue rolls back
 
   const S = {
     config: null,
     source: "settings",
-    open: null, // id of the preset in the editor, "new" for a new one
+    open: null, // id of the preset in the editor, or NEW_PRESET
     draft: null,
     base: "", // the draft as it was opened (to notice changes)
     typing: { primaryTag: "", tags: "" }, // text in the tag inputs
@@ -285,15 +288,7 @@ export function mountSettings(el, env) {
   function resolveTag(name) {
     const key = lower(name);
     if (!tagCache.has(key)) {
-      const q = "query($f: FindFilterType, $tf: TagFilterType) { findTags(filter: $f, tag_filter: $tf) { tags { id name } } }";
-      const p = (async () => {
-        for (const field of ["name", "aliases"]) {
-          const d = await quietGql(q, { f: { per_page: 1 }, tf: { [field]: { value: name, modifier: "EQUALS" } } });
-          const tag = d && d.findTags && d.findTags.tags[0];
-          if (tag) return tag.name;
-        }
-        return null;
-      })();
+      const p = globalThis.QuickMarkersGuide.findExactTag(quietGql, name).then(tag => tag?.name ?? null);
       p.catch(() => tagCache.delete(key));
       tagCache.set(key, p);
     }
@@ -387,13 +382,13 @@ export function mountSettings(el, env) {
     };
   }
 
-  const dirty = () => !!S.draft && JSON.stringify(S.draft) !== S.base;
+  const dirty = () => !!S.draft && (JSON.stringify(S.draft) !== S.base || Object.values(S.typing).some((text) => text.trim()));
 
   async function openEditor(id) {
     if (S.open === id) return;
     if (dirty() && !(await ask({ title: "Quick Markers", text: t("Discard the changes to this preset?"), ok: t("Discard"), danger: true }))) return;
-    const preset = id === "new" ? null : presets().find((p) => p.id === id);
-    if (id !== "new" && !preset) return;
+    const preset = id === NEW_PRESET ? null : presets().find((p) => p.id === id);
+    if (id !== NEW_PRESET && !preset) return;
     S.open = id;
     S.draft = preset ? presetDraft(preset) : newDraft();
     S.base = JSON.stringify(S.draft);
@@ -459,6 +454,9 @@ export function mountSettings(el, env) {
     if (rest.trim()) later("sg:" + field, SUGGEST_DEBOUNCE_MS, () => suggest(field, rest).catch(() => {}));
   }
 
+  // The form edits the label only. Preserve an explicit (even empty) marker title from the JSON.
+  const markerTitle = (preset, label) => preset.title != null && preset.title !== preset.label ? preset.title : label;
+
   async function saveDraft() {
     const d = S.draft;
     const label = d.label.trim();
@@ -489,9 +487,9 @@ export function mountSettings(el, env) {
     // A select slot belongs to one preset: taking it clears it on the others
     const freeSlot = (p) => (fields.selectSlot && p.selectSlot === fields.selectSlot ? Object.assign({}, p, { selectSlot: null }) : p);
     const open = S.open;
-    const editing = open !== "new" ? open : null;
+    const editing = open !== NEW_PRESET ? open : null;
     const list = editing
-      ? presets().map((p) => (p.id === editing ? Object.assign({}, p, fields) : freeSlot(p)))
+      ? presets().map((p) => (p.id === editing ? Object.assign({}, p, fields, { title: markerTitle(p, label) }) : freeSlot(p)))
       : presets().map(freeSlot).concat([Object.assign({ id: uniqueId(label) }, fields)]);
     // The editor closes at once (so a second click can't add the preset twice) and comes back if saving fails
     const base = S.base;
@@ -499,12 +497,12 @@ export function mountSettings(el, env) {
     S.draft = null;
     S.suggest = null;
     S.recording = null;
-    if (!(await persist(Object.assign({}, S.config, { presets: list }), editing ? t("Preset updated") : t("Preset added"))) && S.open == null) {
+    await persist(Object.assign({}, S.config, { presets: list }), editing ? t("Preset updated") : t("Preset added"), () => {
+      if (S.open != null) return;
       S.open = open;
       S.draft = d;
       S.base = base;
-      paint();
-    }
+    });
   }
 
   function uniqueId(label) {
@@ -521,29 +519,38 @@ export function mountSettings(el, env) {
   }
 
   // Shows the change at once; the saves run one after another, so a quick second change is never overwritten by
-  // an older one. A failed save brings the old state back (unless something newer came after it).
-  async function persist(next, message) {
-    const prev = { config: S.config, source: S.source };
+  // an older one. Roll back to the last confirmed state, even if several queued saves failed.
+  async function persist(next, message, rollback) {
+    const json = S.json;
     S.config = next;
     S.source = "settings";
     S.json = null;
     paint();
     const run = saveChain.then(() => env.save(next));
     saveChain = run.catch(() => {});
+    let result;
     try {
-      await run;
-      if (message) env.toast(message, "ok");
-      checkTags();
-      return true;
+      result = await run;
     } catch (e) {
+      if (rollback || json != null) recovery = { rollback, json };
       if (S.config === next) {
-        S.config = prev.config;
-        S.source = prev.source;
+        S.config = confirmed.config;
+        S.source = confirmed.source;
+        if (recovery) {
+          if (S.json == null) S.json = recovery.json;
+          if (recovery.rollback) recovery.rollback();
+          recovery = null;
+        }
         paint();
       }
       env.toast(err(e), "error");
       return false;
     }
+    confirmed = { config: next, source: "settings" };
+    recovery = null;
+    if (message && !result?.hostNotifies) env.toast(message, "ok");
+    if (!ac.signal.aborted) checkTags();
+    return true;
   }
 
   // Moves a preset; the default preset stays the same preset
@@ -584,7 +591,7 @@ export function mountSettings(el, env) {
     const src = presets()[index];
     if (!src) return;
     const label = t("{label} (copy)", { label: src.label });
-    const copy = Object.assign({}, src, { id: uniqueId(label), label, title: label, tags: (src.tags || []).slice(), selectSlot: null });
+    const copy = Object.assign({}, src, { id: uniqueId(label), label, title: markerTitle(src, label), tags: (src.tags || []).slice(), selectSlot: null });
     const list = presets().slice();
     list.splice(index + 1, 0, copy);
     const cur = S.config.defaultPresetIndex;
@@ -820,7 +827,7 @@ export function mountSettings(el, env) {
       : S.source === "defaults" ? t("Built-in defaults — saving here stores the presets in Stash.")
       : "";
     const missingNames = missingTags();
-    const isNew = S.open === "new";
+    const isNew = S.open === NEW_PRESET;
     const json = S.json != null ? S.json : env.toJson(S.config);
     const q = lower(S.filter);
     const shown = presets().filter((p) => fitsFilter(p, q) || p.id === S.open);
@@ -972,7 +979,7 @@ export function mountSettings(el, env) {
     if (b.dataset.dup) return duplicate(b.dataset.dup);
     if (b.dataset.del) return remove(b.dataset.del);
     const act = b.dataset.act;
-    if (act === "new") openEditor("new");
+    if (act === "new") openEditor(NEW_PRESET);
     else if (act === "createall") createTags(missingTags());
     else if (act === "cancel") closeEditor();
     else if (act === "collapse") collapse();
@@ -1210,6 +1217,7 @@ export function mountSettings(el, env) {
       if (ac.signal.aborted) return;
       S.config = r.config;
       S.source = r.source || "settings";
+      confirmed = { config: S.config, source: S.source };
       paint();
       checkTags();
     })

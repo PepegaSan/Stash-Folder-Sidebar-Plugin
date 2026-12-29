@@ -570,3 +570,214 @@ test('classic: touch bar has one guide, with a visible discard action in landsca
     assert.deepEqual(errors,[]);
   } finally {await context.close();}
 });
+
+test('classic: restored panel stays inside smaller windows and after expanding', async () => {
+  const {page, context, errors} = await open('classic');
+  try {
+    await page.evaluate(() => localStorage.setItem('quickMarkers.panelPos', JSON.stringify({ left: 800, top: 560 })));
+    await page.reload();
+    const panel = page.locator('.quick-markers-panel-custom');
+    await panel.waitFor();
+    const fits = async () => assert.equal(await panel.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.left >= 0 && box.top >= 0 && box.right <= innerWidth + 0.1 && box.bottom <= innerHeight + 0.1;
+    }), true);
+    await fits();
+    await page.setViewportSize({width: 430, height: 480});
+    await fits();
+    await page.getByRole('button', {name: /Anpassen/}).click();
+    await panel.locator('.quick-markers-presets').waitFor();
+    await fits();
+    await page.setViewportSize({width: 1500, height: 1200});
+    assert.deepEqual(await panel.evaluate(el => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]), [800, 560]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('classic: a missing mutation ID keeps the draft and allows retry with the Apollo response', async () => {
+  const {page, context, errors} = await open('classic');
+  try {
+    await main(page).click();
+    await position(page, 28);
+    await page.evaluate(() => {
+      const gql = window.testGql;
+      let first = true;
+      window.testGql = async (q, vars) => {
+        if (!q.includes('sceneMarkerCreate')) return gql(q, vars);
+        if (first) { first = false; return {data: {sceneMarkerCreate: null}}; }
+        return {data: await gql(q, vars)};
+      };
+    });
+    await main(page).click();
+    await page.getByRole('alert').waitFor();
+    assert.equal(await page.evaluate(() => QuickMarkersGuide.draft('scene-a').start), 12);
+    await main(page).click();
+    await saved(page, 1);
+    assert.equal(await page.evaluate(() => QuickMarkersGuide.draft('scene-a')), null);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('classic: the active range shortcut wins over a different instant preset', async () => {
+  const {page, context, errors} = await open('classic');
+  try {
+    await page.evaluate(() => {
+      testConfig.presets[1].instantKey = 'shift+i';
+      saveTestConfig(testConfig);
+    });
+    await page.reload();
+    await main(page).waitFor();
+    await key(page, 'classic', 'shift+i');
+    assert.equal(await page.evaluate(() => QuickMarkersGuide.draft('scene-a')?.start), 12);
+    assert.equal(await page.evaluate(() => testState.markers.length), 0);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('classic: settings report an asynchronous save error and restore the previous choice', async () => {
+  const {page, context, errors} = await open('classic');
+  try {
+    await page.evaluate(() => {
+      const original = PluginApi.hooks.useSettings;
+      PluginApi.hooks.useSettings = () => ({ ...original(), savePluginSettings: async () => {
+        await Promise.resolve();
+        throw Error('Test: offline');
+      } });
+      mountClassicSettings();
+    });
+    const view = page.getByRole('combobox', {name: 'Panelansicht', exact: true});
+    await view.selectOption('instant');
+    await page.waitForFunction(() => testState.toasts.includes('Test: offline'));
+    assert.equal(await view.inputValue(), 'guided');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const mode of ['classic', 'stashui']) {
+  test(mode + ': a duplicate ID and fractional default still allow selecting the second preset after reload', async () => {
+    const {page, context, errors} = await open(mode);
+    try {
+      await page.evaluate(() => {
+        testConfig.presets[1].id = testConfig.presets[0].id;
+        saveTestConfig({...testConfig, defaultPresetIndex: 0.5});
+      });
+      await page.reload();
+      await main(page).waitFor();
+      await key(page, mode, 'shift+2');
+      await page.reload();
+      await main(page).waitFor();
+      await key(page, mode, 'shift+m');
+      await saved(page, 1);
+      assert.equal(await page.evaluate(() => testState.markers[0].primary_tag_id), 'Favourite');
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test('classic: flat mutation variables work without the service wrapper and an exact alias wins', async () => {
+  const {page, context, errors} = await open('classic');
+  try {
+    await page.route('**/tests/fixtures/quickMarkers-react.js', async route => {
+      const response = await route.fetch();
+      const extra = `
+        PluginApi.GQL.SceneMarkerCreateDocument = {definitions: [
+          {kind: 'OperationDefinition', variableDefinitions: [{variable: {name: {value: 'scene_id'}}}]}
+        ]};
+        PluginApi.GQL.useSceneMarkerCreateMutation = () => [
+          async ({variables}) => ({data: await testGql('sceneMarkerCreate', {input: variables})})
+        ];`;
+      await route.fulfill({response, body: await response.text() + extra});
+    });
+    await page.reload();
+    await main(page).waitFor();
+    await page.evaluate(() => {
+      const original = window.testGql;
+      window.testGql = async (q, vars) => {
+        if (!q.includes('findTags')) return original(q, vars);
+        const tags = [{id: 'wrong', name: 'Compilation 2', aliases: ['Extra Compilation']}];
+        if (vars.tf.aliases) tags.push({id: 'correct', name: 'Collection', aliases: ['compilation']});
+        return {findTags: {tags}};
+      };
+    });
+    await key(page, 'classic', 'shift+m');
+    await saved(page, 1);
+    const marker = await page.evaluate(() => testState.markers[0]);
+    assert.equal(marker.scene_id, 'scene-a');
+    assert.equal(marker.primary_tag_id, 'correct');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('classic: queuing a save preserves other settings and leaves confirmation to the host', async () => {
+  const {page, context, errors} = await open('classic');
+  try {
+    await page.evaluate(() => {
+      const api = PluginApi.hooks.useSettings();
+      api.plugins.quickMarkers.extra = 17;
+      PluginApi.hooks.useSettings = () => ({ ...api, savePluginSettings: (_, value) => { testState.queued = value; } });
+      mountClassicSettings();
+    });
+    await page.getByRole('combobox', {name: 'Panelansicht', exact: true}).selectOption('classic');
+    await page.waitForFunction(() => !!testState.queued);
+    assert.equal(await page.evaluate(() => testState.queued.extra), 17);
+    assert.equal(await page.evaluate(() => JSON.parse(testState.queued.presetsJson).panelView), 'classic');
+    assert.deepEqual(await page.evaluate(() => testState.toasts), []);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('Stash UI: an unconfirmed save restores the last panel view', async () => {
+  const {page, context, errors} = await open('stashui');
+  try {
+    await page.evaluate(() => {
+      testStashUI.gql = (q, vars) => q.includes('configurePlugin') ? {configurePlugin: null} : testGql(q, vars);
+      mountStashSettings();
+    });
+    const view = page.getByRole('combobox', {name: 'Panelansicht', exact: true});
+    await view.selectOption('instant');
+    await page.waitForFunction(() => testState.toasts.includes('Einstellungen wurden nicht gespeichert.'));
+    assert.equal(await view.inputValue(), 'guided');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('Stash UI: marker sync keeps its preview locked until the refreshed group arrives', async () => {
+  const {page, context, errors} = await open('stashui');
+  try {
+    await page.evaluate(async () => {
+      const {default: setup} = await import('/plugins/quickMarkers/stashui.js');
+      const marker = {id: 'm', title: 'Test', seconds: 5, primary_tag: {id: 't', name: 'Test'}};
+      const source = {id: '1', files: [{duration: 80}], scene_markers: [marker]};
+      const target = {id: '2', files: [{duration: 80}], scene_markers: []};
+      const el = document.createElement('div');
+      document.body.append(el);
+      setup({...testStashUI, has: () => true, addSlot() {},
+        addRoute: route => route.render(el, {signal: new AbortController().signal}),
+        async gql(query, vars) {
+          if (query.includes('findDuplicateScenes')) return {findDuplicateScenes: [[source, target]]};
+          if (query.includes('findScenes(')) return {all: {count: 2}, missing: {count: 0}};
+          if (query.includes('sceneMarkerCreate')) {
+            testState.markers.push(vars.input);
+            target.scene_markers.push({...marker, id: 'm2'});
+            return {sceneMarkerCreate: {id: 'm2'}};
+          }
+          if (query.includes('findScene(')) {
+            if (vars.id === '1') await new Promise(resolve => { window.releaseReload = resolve; });
+            return {findScene: vars.id === '1' ? source : target};
+          }
+          throw Error('Unexpected request');
+        }
+      });
+    });
+    const copy = page.locator('.qm-sync-group [data-go]');
+    await copy.click();
+    await page.waitForFunction(() => !!window.releaseReload);
+    await page.locator('[data-filter=all]').click();
+    assert.equal(await copy.isDisabled(), true);
+    await page.evaluate(() => releaseReload());
+    await page.locator('.qm-sync-group.is-complete').waitFor();
+    assert.equal(await page.locator('.qm-sync [data-undo]').isEnabled(), true);
+    assert.deepEqual(await page.evaluate(() => testState.markers.map(m => m.scene_id)), ['2']);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
