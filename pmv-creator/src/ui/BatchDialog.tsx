@@ -134,7 +134,7 @@ export function BatchDialog() {
       // one decoded song at a time, not the whole batch in memory – unless it is the editor's own song
       if (getState().present.audio?.url !== media.url) forgetAudioAnalysis(media.url);
     }
-    if (!out.result.clips.length) throw new Error(t("No clips came out of this."));
+    if (!out.stats.clips) throw new Error(t("No clips came out of this."));
     p = { ...applyGeneration(p, out.result), updatedAt: new Date().toISOString() };
     set(song.key, { phase: "render" });
     await saveProject(p);

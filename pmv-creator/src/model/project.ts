@@ -78,6 +78,19 @@ export interface BeatGrid {
   beatsPerBar: number;
 }
 
+export const MIN_BPM = 20;
+export const MAX_BPM = 300;
+
+/** Project imports, taps and tempo buttons must obey the same limits as the grid controls. */
+export function cleanBeatGrid(input: Partial<BeatGrid> | undefined, base: BeatGrid): BeatGrid {
+  const { bpm, offset, beatsPerBar } = input ?? {};
+  return {
+    bpm: typeof bpm === "number" && Number.isFinite(bpm) ? Math.min(MAX_BPM, Math.max(MIN_BPM, bpm)) : base.bpm,
+    offset: typeof offset === "number" && Number.isSafeInteger(Math.floor(offset * 1e6)) ? Math.max(0, offset) : base.offset,
+    beatsPerBar: typeof beatsPerBar === "number" && Number.isFinite(beatsPerBar) ? Math.min(16, Math.max(1, Math.round(beatsPerBar))) : base.beatsPerBar,
+  };
+}
+
 /** Snapshot of the Stash file behind a scene: what the renderer needs, no URLs or API keys. */
 export interface SourceMedia {
   sceneId: string;
@@ -277,10 +290,10 @@ export function migrateProject(raw: unknown): PmvProject {
     ...r,
     schemaVersion: SCHEMA_VERSION,
     id: typeof r.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(r.id) ? r.id : base.id,
-    output: { ...DEFAULT_OUTPUT, ...r.output },
+    output: { ...DEFAULT_OUTPUT, ...r.output, fps: typeof r.output?.fps === "number" && r.output.fps > 0 && r.output.fps <= 120 ? r.output.fps : DEFAULT_OUTPUT.fps },
     effects: { ...DEFAULT_EFFECTS, ...r.effects },
     audio: r.audio ? { ...createAudioTrack("", null, null, 0), ...r.audio } : null,
-    beatGrid: { ...base.beatGrid, ...r.beatGrid },
+    beatGrid: cleanBeatGrid(r.beatGrid, base.beatGrid),
     clipVolume: typeof r.clipVolume === "number" && Number.isFinite(r.clipVolume) ? Math.min(2, Math.max(0, r.clipVolume)) : 0,
     sources: r.sources ?? {},
     pictures: cleanPictures(Array.isArray(r.pictures) ? r.pictures : []),
@@ -289,7 +302,7 @@ export function migrateProject(raw: unknown): PmvProject {
     exclusions: r.exclusions ?? [],
     markers: r.markers ?? [],
     layouts: cleanLayouts((Array.isArray(r.layouts) ? r.layouts : []).filter((x) => x && typeof x === "object").map((x) => ({ ...x, id: typeof x.id === "string" && x.id ? x.id : uid("lay") }))),
-    tracks: r.tracks.map((t) => ({
+    tracks: (r.tracks.length ? r.tracks : base.tracks).map((t) => ({
       ...createTrack(t.name ?? "V"),
       ...t,
       clips: ((t.clips ?? []) as Array<Partial<Clip>>)

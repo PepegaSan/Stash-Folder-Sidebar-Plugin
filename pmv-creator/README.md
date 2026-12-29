@@ -1,5 +1,9 @@
 # PMV Creator – Stash plugin
 
+## Fehlerkorrekturen in 0.9.27
+
+Der Generator füllt Lücken um angeheftete Clips und freie Felder im Split-Screen. „Anderer Clip“ respektiert die ausgewählten Quellbereiche. Die Tempoerkennung kommt mit langen Bassintros besser zurecht. [Alle Korrekturen im Änderungsprotokoll](CHANGELOG.md).
+
 ## Musik und Schnitt in 0.9.26
 
 Der Generator zeigt schon vor dem Start, wie sich Schnittlängen und Drops über den Song verteilen. In **Erweitert → Clips & Auswahl** kann er die Bewegung der Szenenausschnitte an die Musik anpassen. Unter **Schnitt & Ziel** änderst du das Tempo und unter **Effekte & Bilder** verteilst du Akzente auf betonte Schläge. [Anleitung zu den neuen Optionen und zum Einsatz auf einem NAS](README.de.md#musik-und-szenenauswahl-in-0926).

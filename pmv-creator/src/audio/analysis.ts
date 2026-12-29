@@ -69,16 +69,23 @@ export function detectSongGrid(a: AudioAnalysis, start: number, sourceIn = 0): T
   let head = first;
   if (seconds > window && pps > 0 && peaks.length) {
     const scores: number[] = [];
+    // Hold peaks for 25 ms so a sustained bass note's waveform does not count as repeated attacks.
+    const hold = Math.max(1, Math.round(pps * 0.025));
     let best = 0, sum = 0;
     for (let second = 0; second < Math.floor(seconds); second++) {
       const lo = Math.floor((first / sampleRate + second) * pps);
       const hi = Math.min(peaks.length, Math.floor((first / sampleRate + second + 1) * pps));
-      let level = 0, change = 0;
-      for (let i = lo; i < hi; i++) {
-        level += peaks[i] ** 2;
-        if (i > lo) change += Math.max(0, peaks[i] - peaks[i - 1]) ** 2;
+      let level = 0, change = 0, prev = 0;
+      for (let i = lo; i < hi; i += hold) {
+        let peak = 0;
+        const end = Math.min(hi, i + hold);
+        for (let j = i; j < end; j++) peak = Math.max(peak, peaks[j]);
+        level += peak ** 2;
+        if (i > lo) change += Math.max(0, peak - prev) ** 2;
+        prev = peak;
       }
-      const score = Math.log1p(20 * Math.sqrt(level / Math.max(1, hi - lo))) * Math.min(1, Math.sqrt(change / Math.max(1e-8, level)) * 8);
+      const count = Math.ceil((hi - lo) / hold);
+      const score = Math.log1p(20 * Math.sqrt(level / Math.max(1, count))) * Math.min(1, Math.sqrt(change / Math.max(1e-8, level)) * 8);
       scores.push(score);
       sum += score;
       if (second >= window) sum -= scores[second - window];

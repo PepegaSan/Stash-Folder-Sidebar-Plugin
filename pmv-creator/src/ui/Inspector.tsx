@@ -4,7 +4,7 @@
  */
 import React, { useRef, useState } from "react";
 import { t } from "../i18n";
-import { type FitMode, TRANSITION_TYPES, type TransitionType, VIDEO_CODECS, type VideoCodec, clipEnd, clipSourceOut } from "../model/project";
+import { type FitMode, MAX_BPM, MIN_BPM, TRANSITION_TYPES, type TransitionType, VIDEO_CODECS, type VideoCodec, clipEnd, clipSourceOut } from "../model/project";
 import { useEditor } from "../state/store";
 import { type ClipLocation, type SpeedKeep, findClip } from "../timeline/ops";
 import { beatLength, formatBarBeat, nearestGridTime } from "../timeline/time";
@@ -386,6 +386,7 @@ function GridSection() {
     if (taps.current.length >= 4) {
       const span = taps.current[taps.current.length - 1] - taps.current[0];
       const bpm = Math.round((60000 / (span / (taps.current.length - 1))) * 10) / 10;
+      if (!(bpm >= MIN_BPM && bpm <= MAX_BPM)) return;
       dispatch({ type: "grid/update", patch: { bpm } });
       setInfo(t("Tap: {bpm} BPM", { bpm }));
     } else setInfo(t("Tap {n}/4", { n: taps.current.length }));
@@ -397,11 +398,11 @@ function GridSection() {
       <div className="pmv-grid2">
         <label>BPM</label>
         <span className="pmv-row">
-          <NumField value={g.bpm} min={20} max={300} step={0.1} digits={2} onCommit={(v) => dispatch({ type: "grid/update", patch: { bpm: v } })} />
-          <button className="btn btn-sm btn-secondary" title={t("Halve")} onClick={() => dispatch({ type: "grid/update", patch: { bpm: g.bpm / 2 } })}>
+          <NumField value={g.bpm} min={MIN_BPM} max={MAX_BPM} step={0.1} digits={2} onCommit={(v) => dispatch({ type: "grid/update", patch: { bpm: v } })} />
+          <button className="btn btn-sm btn-secondary" title={t("Halve")} disabled={g.bpm / 2 < MIN_BPM} onClick={() => dispatch({ type: "grid/update", patch: { bpm: g.bpm / 2 } })}>
             ÷2
           </button>
-          <button className="btn btn-sm btn-secondary" title={t("Double")} onClick={() => dispatch({ type: "grid/update", patch: { bpm: g.bpm * 2 } })}>
+          <button className="btn btn-sm btn-secondary" title={t("Double")} disabled={g.bpm * 2 > MAX_BPM} onClick={() => dispatch({ type: "grid/update", patch: { bpm: g.bpm * 2 } })}>
             ×2
           </button>
         </span>

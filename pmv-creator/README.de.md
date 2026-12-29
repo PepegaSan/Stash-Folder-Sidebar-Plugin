@@ -6,6 +6,14 @@ Deterministischer PMV-Editor direkt in [Stash](https://github.com/stashapp/stash
 
 Architektur, Datenmodell und Render-Pipeline: **[docs/KONZEPT.md](docs/KONZEPT.md)** · Projektformat: [schema/pmv-project.schema.json](schema/pmv-project.schema.json) · Erstnutzer-Test in echtem Stash 0.31: [docs/TESTBERICHT.md](docs/TESTBERICHT.md) · Änderungen: [CHANGELOG.md](CHANGELOG.md)
 
+## Schnitt und Clipwechsel in 0.9.27
+
+Beim Öffnen des Generators pausiert die Wiedergabe. Der angezeigte Bereich berücksichtigt die Länge einer gewählten Schnittvorlage. Solange ein Dialog offen ist, bleiben die Tastenkürzel der Timeline gesperrt.
+
+Mit **Takt** schneidest du im 3/4-Takt alle drei Beats, mit **2 Takte** alle sechs. Ein älteres Preset mit vier Beats bleibt bei vier Beats. In einem eigenen Muster überspringt der Generator Schritte, die kürzer als ein Ausgabeframe sind.
+
+**Anderer Clip** bevorzugt Ersatz, der bei gleicher Geschwindigkeit in den gewählten Bereich passt. Bei kurzen Ausschnitten kann der Editor bis auf 0,1× verlangsamen. Reicht das nicht aus, bleibt der ursprüngliche Clip stehen. Beim automatischen Schnitt kann der Generator die Zeit stattdessen auf mehrere Clips verteilen. Auch wenn die gesamte Hauptspur angeheftet ist, kann er freie Split-Screen-Felder füllen.
+
 ## Musik und Szenenauswahl in 0.9.26
 
 Öffne **PMV erzeugen**. Die farbige Fläche zeigt die Energie des Songs, helle Striche die geplanten Schnitte der Hauptspur und gelbe Striche die Drops. Die Anzeige reagiert auf die Schnittoptionen. Ein Split-Screen kann weitere Clips enthalten. Behaltene Clips und verfügbares Material können die Anzahl verändern.

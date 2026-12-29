@@ -26,6 +26,26 @@ function pulses(bpm: number, offset: number, duration: number, background: numbe
 }
 
 describe("musical timing", () => {
+  it("does not iterate over invalid tempo grids or unbounded ranges", () => {
+    const beats = analyzeBeats(grid, 0, 3);
+    for (const bpm of [-1, 0, NaN, 1e15, Infinity]) {
+      const invalid = { ...grid, bpm };
+      expect(analyzeBeats(invalid, 0, 3)).toEqual([]);
+      expect(planCuts(beats, invalid, 0, 3, auto)).toEqual([]);
+    }
+    expect(analyzeBeats(grid, 0, Infinity)).toEqual([]);
+    expect(analyzeBeats({ ...grid, offset: 1e23 }, 0, 3)).toEqual([]);
+  });
+
+  it("drops sub-frame pattern steps without stalling on a nonzero beat or discarding valid steps", () => {
+    const beats = analyzeBeats(grid, 5, 8);
+    const starts = (pattern: number[], fps = 30) => planCuts(beats, grid, 5, 8, { ...auto, mode: "pattern", pattern }, [], fps).map((s) => s.start);
+    expect(starts([1e-20, 0.000001])).toEqual([5, 6, 7]);
+    expect(starts([0.02, 0.5, Infinity, 1, NaN])).toEqual([5, 5.25, 5.75, 6, 6.5, 6.75, 7.25, 7.5]);
+    expect(starts([0.02, 0.5], 120)[1]).toBeCloseTo(5.01);
+    expect(starts([1 / 15])).toHaveLength(90);
+  });
+
   it("rejects silence, a sustained tone and a single hit instead of inventing a pulse", () => {
     const samples = new Float32Array(sr * 8);
     expect(detectTempo(samples, sr)).toBeNull();
@@ -53,6 +73,14 @@ describe("musical timing", () => {
     const result = detectSongGrid({ mono, duration: 160, sampleRate: sr, peaks: computePeaks(mono, sr), peaksPerSecond: 200 }, 2.17, 1.53)!;
     expect(result.bpm).toBe(120);
     expect(Math.abs(result.offset - 0.375)).toBeLessThan(0.012);
+  });
+
+  it("chooses a rhythmic section over a louder sustained bass intro", () => {
+    const mono = pulses(120, 120.135, 160, 0, 80);
+    for (let i = 0; i < 120 * sr; i++) mono[i] = 0.5 * Math.sin((2 * Math.PI * 56 * i) / sr);
+    const result = detectSongGrid({ mono, duration: 160, sampleRate: sr, peaks: computePeaks(mono, sr), peaksPerSecond: 200 }, 0)!;
+    expect(result.bpm).toBe(120);
+    expect(Math.abs(result.offset - 0.135)).toBeLessThan(0.012);
   });
 
   it("keeps trimmed and off-range material out of beat energies", () => {

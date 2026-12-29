@@ -99,6 +99,14 @@ describe("cuts like another PMV: generating", () => {
     return { ...s, cut: { ...s.cut, mode: "template" as const } };
   };
 
+  it("limits the dialog to the same template end and leaves no time after the last cut range", () => {
+    const p = withSong("other.m4a");
+    const s = settings(p);
+    expect(generationRange(p, s.target, 0, "template")).toEqual({ from: 10, to: 16 });
+    expect(generationRange(p, { ...s.target, range: "playhead" }, 18, "template")).toEqual({ from: 18, to: 18 });
+    expect(generationRange(p, s.target, 0, "auto").to).toBe(42);
+  });
+
   it("its own music: the clips change where the original cuts, the flash becomes a white flash, the range ends with it", () => {
     const p = withSong("other.m4a");
     const s = settings(p);

@@ -44,11 +44,16 @@ export class MotionIndex {
     const sectionCost = protect && fixed == null ? spread.motionPenalty(scene, lo, hi, need, usage) : null;
     const target = slot.drop ? Math.max(0.9, slot.energy) : slot.energy;
     let best: MotionMatch | null = null;
+    const lastStart = Math.max(lo, hi - need);
+    let previous = -Infinity, firstOverlap = 0;
     for (let i = 0; i < samples.length; i++) {
       const first = samples[i];
-      const start = fixed ?? Math.max(lo, first.t);
+      // A late sample can still be seen in a window ending at the source boundary.
+      const start = fixed ?? clamp(first.t, lo, lastStart);
       if (start + need > hi + EPS || first.t >= start + need) break;
       if (first.end <= start || (first.pct == null && first.quality >= 0.15)) continue;
+      if (start === previous) continue;
+      previous = start;
       const fresh = usage.fresh(scene, start, need);
       if (protect && !fresh) continue;
       const section = sectionCost?.(start) ?? 0;
@@ -57,7 +62,8 @@ export class MotionIndex {
       // Score only observed footage. A short good opening followed by several slow samples is a poor
       // match for a sustained loud section. Unmeasured gaps carry a small uncertainty penalty.
       let total = 0, observed = 0, cursor = start, onset = 0;
-      for (let j = i; j < samples.length && samples[j].t < start + need; j++) {
+      while (firstOverlap < i && samples[firstOverlap].end <= start) firstOverlap++;
+      for (let j = firstOverlap; j < samples.length && samples[j].t < start + need; j++) {
         const x = samples[j];
         const duration = Math.min(start + need, x.end) - Math.max(cursor, x.t);
         if (duration <= 0) continue;

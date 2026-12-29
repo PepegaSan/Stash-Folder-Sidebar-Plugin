@@ -67,7 +67,8 @@ export class Compositor {
     if (!g) return;
     const W = this.canvas.width;
     const H = this.canvas.height;
-    const fx = effects ? effectFrame(effects.tl, effects.t) : null;
+    // The preview clock may redraw the same frame repeatedly. Sample effects at its start, as in the render plan.
+    const fx = effects ? effectFrame(effects.tl, Math.floor(effects.t * effects.tl.fps + 1e-6) / effects.tl.fps) : null;
     const flash = pictures?.index.flashAt(pictures.frame);
     const overlay = pictures?.index.overlayAt(pictures.frame);
     const gradeAfterPictures = !!(flash || overlay);

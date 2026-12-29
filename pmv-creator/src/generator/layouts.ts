@@ -141,13 +141,17 @@ export function layoutSlots(slots: Slot[], steps: LayoutStep[], o: FieldOptions)
       since[g] = s.start;
     };
     const minLen = o.minBeats * o.beatLen - EPS;
-    const maxLen = o.maxBeats * o.beatLen - EPS;
+    const maxLen = Math.max(o.minBeats, o.maxBeats) * o.beatLen - EPS;
     const beats = o.maxBeats > 0 ? o.beats.filter((B) => B.t > from + EPS && B.t < end - EPS) : [];
-    const times = [...new Set([...inside.slice(1).map((s) => s.start), ...beats.map((B) => B.t)])].sort((a, b) => a - b);
-    let next = 0;
-    for (const t of times) {
+    // Merge the two ordered lists once. Fractional pattern steps can miss an exact beat by a few ulps.
+    let next = 0, si = 1, bi = 0;
+    while (si < inside.length || bi < beats.length) {
+      const st = inside[si]?.start ?? Infinity;
+      const bt = beats[bi]?.t ?? Infinity;
+      const slot = st <= bt + EPS ? inside[si++] : undefined;
+      const B = bt <= st + EPS ? beats[bi++] : undefined;
+      const t = slot?.start ?? bt;
       let cut = -1;
-      const slot = inside.find((s) => Math.abs(s.start - t) < EPS && s !== inside[0]);
       if (slot) {
         // the next field in turn – with a shortest clip the next one that has been on long enough
         for (let j = 0; j < n; j++) {
@@ -161,12 +165,9 @@ export function layoutSlots(slots: Slot[], steps: LayoutStep[], o: FieldOptions)
           next = cut + 1;
         }
       }
-      const B = o.maxBeats > 0 ? beats.find((x) => Math.abs(x.t - t) < EPS) : undefined;
       if (B) {
-        // one per beat: the field whose clip has been on the longest
-        let g = -1;
-        since.forEach((x, i) => i !== cut && t - x >= maxLen && (g < 0 || x < since[g]) && (g = i));
-        if (g >= 0) put(g, slot ?? fromBeat(B));
+        // All fields start together, so several may reach their limit on the same beat.
+        for (let g = 0; g < n; g++) if (g !== cut && t - since[g] >= maxLen) put(g, slot ?? fromBeat(B));
       }
     }
     lists.forEach((list, g) => list.forEach((s, i) => out.push({ ...s, ...shape, duration: (list[i + 1]?.start ?? end) - s.start, group: g, aspect: aspect[g], hard: true })));

@@ -707,7 +707,12 @@ describe("PMV Creator UI (mocked Stash)", () => {
     await key(" ");
     // behind a dialog the arrows belong to the dialog
     await fire(byText("?")!, new MouseEvent("click", { bubbles: true }));
+    const before = $$(".pmv-clip").length;
     await key("ArrowDown");
+    await key("Delete");
+    expect($$(".pmv-clip").length).toBe(before);
+    await key("z", { ctrlKey: true });
+    expect($$(".pmv-clip").length).toBe(before);
     expect(selected()!.style.left).toBe(first);
     await fire($$(".pmv-modal button").find((b) => b.textContent === "✕")!, new MouseEvent("click", { bubbles: true }));
     await key("Escape");

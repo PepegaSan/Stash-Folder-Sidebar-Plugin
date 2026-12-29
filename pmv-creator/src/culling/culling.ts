@@ -23,10 +23,10 @@ export function sceneToSource(scene: StashSceneCore): SourceMedia | null {
 
 /** Marker range: [seconds, end_seconds) or `defaultLength` for point markers, clamped to the file. */
 export function markerRange(m: StashMarker, sceneDuration: number, defaultLength: number): [number, number] {
-  const start = Math.max(0, m.seconds);
-  let end = m.end_seconds != null && m.end_seconds > start + EPS ? m.end_seconds : start + defaultLength;
-  if (sceneDuration > 0) end = Math.min(end, sceneDuration);
-  return [start, Math.max(end, start + 0.1)];
+  const limit = sceneDuration > 0 ? sceneDuration : Infinity;
+  const start = Math.min(limit, Math.max(0, m.seconds));
+  const end = m.end_seconds != null && m.end_seconds > start ? m.end_seconds : start + Math.max(0.1, defaultLength);
+  return [start, Math.min(end, limit)];
 }
 
 export function snippetFromMarker(m: StashMarker, sceneId: string, sceneDuration: number, defaultLength: number): Snippet {

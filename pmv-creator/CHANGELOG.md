@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.27 (2026-12-30)
+
+- Ein langer, gleichmäßiger Basston im Intro kann den späteren Rhythmus bei der Tempoerkennung nicht mehr so leicht verdecken. Rasterwerte bleiben beim Import und beim Ändern des Tempos innerhalb der Editorgrenzen.
+- Die Schnittplanung überspringt Musterschritte unter einem Ausgabeframe. Bei festen Schnitten richten sich „Takt“ und „2 Takte“ nach der Taktart. Gespeicherte Beat-Zahlen bleiben erhalten.
+- Der Generator und „Anderer Clip“ beachten Marker, ausgewählte Bereiche, Ausschlüsse und die aktuelle Dateilänge. Für einen zu kurzen Ausschnitt nimmt der Generator bei Bedarf mehrere kürzere Clips. Gibt es keinen passenden Ersatz für einen einzelnen Clip, bleibt er stehen.
+- „Anderer Clip“ und „Szene raus“ leiten ihre Auswahl aus Seed und aktuellem Clip ab. Wird das Projekt während der Abfrage geändert oder gewechselt, verwirft der Editor das veraltete Ergebnis.
+- „Bewegung auf den Beat“ hält die Geschwindigkeitsgrenzen ein und respektiert bei 100 % Varianz den nächsten belegten Quellbereich. Der Generator füllt Lücken vor und nach angehefteten Clips und freie Split-Screen-Felder neben einer vollständig angehefteten Hauptspur.
+- Gleichzeitig fällige Schnitte in mehreren Feldern werden ausgeführt. Der Negativ-Effekt berücksichtigt im musikalischen Modus die Taktart. Text hält Blenden auch nach einem Stutter frei. Vorschau und Schnellaufnahme berechnen Effekte wie FFmpeg am Frame-Anfang.
+- Die Wiedergabe pausiert beim Öffnen des Generators. Übersicht und Schnitt verwenden denselben Startpunkt und dasselbe Vorlagenende. Bei einer Teilgenerierung berücksichtigt „Alle freigeben“ nur die betroffenen Clips. Tastenkürzel ändern die Timeline bei geöffnetem Dialog nicht mehr.
+
 ## 0.9.26 (2026-12-30)
 
 - Die Musikanalyse sucht bei langen Songs bis zu zwei Minuten mit gut hörbaren rhythmischen Impulsen. Getrennte Frequenzbereiche helfen bei Dauertönen und hellen Zwischenschlägen. Einzelne Spitzen lösen seltener falsche Drops aus.

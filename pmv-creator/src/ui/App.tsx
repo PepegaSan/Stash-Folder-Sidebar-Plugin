@@ -147,6 +147,7 @@ function useShortcuts() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (document.querySelector(".pmv-modal")) return;
       const { present: p, ui } = latest.current;
       const sel = ui.selectedClipId;
       const beat = 60 / p.beatGrid.bpm;
@@ -154,7 +155,7 @@ function useShortcuts() {
       const mod = (e.ctrlKey || e.metaKey) && !e.getModifierState?.("AltGraph");
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (ui.superSimple) {
-        if (document.querySelector(".pmv-modal, .pmv-menu-pop")) return;
+        if (document.querySelector(".pmv-menu-pop")) return;
         if (!mod && key === " " && !target?.closest("button") && document.querySelector(".pmv-super-preview")) {
           transport.toggle(); e.preventDefault(); e.stopPropagation();
         }
@@ -199,7 +200,7 @@ function useShortcuts() {
           case "ArrowUp":
           case "ArrowDown":
             // not behind a dialog or the render list (there the arrows scroll), and only when there is a clip to go to
-            handled = !document.querySelector(".pmv-modal, .pmv-menu-pop") && reviewCut(latest.current, dispatch, transport, key === "[" || key === "ArrowUp" ? -1 : 1);
+            handled = !document.querySelector(".pmv-menu-pop") && reviewCut(latest.current, dispatch, transport, key === "[" || key === "ArrowUp" ? -1 : 1);
             break;
           case "Escape":
             // first leave "replace all" picking, then clear the selection

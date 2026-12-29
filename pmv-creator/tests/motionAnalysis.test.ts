@@ -98,6 +98,21 @@ describe("motion analysis in the generator", () => {
     expect(sync(12).clips[0]).toMatchObject({ sourceIn: 10.2, speed: 1.06 });
   });
 
+  it("prevents beat sync from crossing speed limits or consuming a kept source range", () => {
+    const p = project([], [clip("1", 5, 1, { pinned: true, sourceIn: 11 })]);
+    const s = defaultSettings(p.tracks[1].id);
+    s.style.layouts = FULL_ONLY;
+    s.select = { ...s.select, beatSync: true, variance: 100 };
+    const { result } = buildGeneration(p, s, { from: 0, to: 1 }, { pools: [[item("1", 10, 14, true)]], sources: [], context: { speedMaps: {}, speedPct: () => null } });
+    const first = result.clips[0];
+    expect(result.sourceWindows![first.id]).toMatchObject({ out: 14, syncEnd: 11 });
+    const sync = (speed: number, period: number) => applyBeatSync([{ ...first, speed }], { [first.id]: { period, half: null, turn: 10.1, q: 1 } }, 120, () => 100, () => false, speed === 1 ? result.sourceWindows : {});
+    expect(sync(1, 0.53).synced).toBe(0);
+    expect(sync(1, 0.5).clips[0].sourceIn).toBe(10);
+    expect(sync(0.1, 0.047).clips[0].speed).toBe(0.1);
+    expect(sync(10, 5.3).clips[0].speed).toBe(10);
+  });
+
   it("counts overlapping bin ranges once and removes the excluded parts in the overview", () => {
     const p = project();
     const c = defaultSettings("v").clips;

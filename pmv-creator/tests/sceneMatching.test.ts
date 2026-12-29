@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { markerRange } from "../src/culling/culling";
 import { type FillOptions, fillSlots } from "../src/generator/assemble";
 import { defaultSettings } from "../src/generator/generate";
 import type { MaterialItem } from "../src/generator/material";
 import { type SpeedSpot, makePercentile, speedSpotFromFrames } from "../src/generator/motion";
 import type { Slot } from "../src/generator/rhythm";
-import { project } from "./helpers";
+import { clip, project } from "./helpers";
 
 const item = (id: string, start = 0, end = 120, marker = false): MaterialItem => ({
   snippet: { id: "sn-" + id, sceneId: id, markerId: marker ? "m-" + id : null, in: start, out: end, label: id, tags: [] },
@@ -18,6 +19,11 @@ const generate = (pool: MaterialItem[], slots: Slot[], speedMaps: Record<string,
 };
 
 describe("motion-aware scene selection", () => {
+  it("can match a late sample by ending the clip exactly at the source boundary", () => {
+    const map = { source: [{ t: 0, len: 1, speed: 2 }, { t: 8, len: 1, speed: 40 }] };
+    expect(generate([item("source", 0, 10)], [slot(1, 4)], map)[0].sourceIn).toBe(6);
+  });
+
   it("reduces motion mismatch across seeds while using fresh, distant sections even at full variance", () => {
     // Both samples in each ten-second section agree. A random section would often lose the right pace.
     const map = Array.from({ length: 24 }, (_, i) => ({ t: i * 5 + 1, len: 4, speed: Math.floor(i / 2) % 2 ? 40 : 2 }));
@@ -109,5 +115,45 @@ describe("motion-aware scene selection", () => {
         expect(run(true)).toEqual(run(false));
       }
     }
+  });
+});
+
+describe("source and slot boundaries", () => {
+  it("does not extend a short explicit marker or a point marker at the file end", () => {
+    const marker = { id: "m", title: "", seconds: 5, end_seconds: 5.05, primary_tag: { id: "t", name: "" },
+      tags: [], screenshot: null, preview: null, stream: null };
+    expect(markerRange(marker, 100, 8)).toEqual([5, 5.05]);
+    expect(markerRange({ ...marker, seconds: 99.96, end_seconds: null }, 100, 8)).toEqual([99.96, 100]);
+    expect(markerRange({ ...marker, seconds: 101, end_seconds: null }, 100, 8)).toEqual([100, 100]);
+  });
+
+  it("clips stale ranges to the file before choosing speed, never moving before a marker", () => {
+    const marker = item("1", 99, 110, true);
+    const clips = generate([marker], [slot(1, 4)], {});
+    expect(clips).toHaveLength(1);
+    expect(clips[0]).toMatchObject({ sourceIn: 99, duration: 4, speed: 0.25 });
+    expect(marker.snippet.out).toBe(110);
+    expect(generate([item("1", 102, 110, true)], [slot(1, 4)], {})).toEqual([]);
+  });
+
+  it("uses the shortest playable subdivision when only very short markers exist", () => {
+    const clips = generate([item("1", 10, 10.1, true)], [slot(1, 4)], {}, { transitionOn: "cut" });
+    expect(clips.map((c) => c.start)).toEqual([0, 1, 2, 3]);
+    for (const c of clips) expect(c).toMatchObject({ duration: 1, sourceIn: 10, speed: 0.1, transitionIn: null });
+  });
+
+  it("selects a playable source beyond the queue lookahead even if it must be reused", () => {
+    const pool = [...Array.from({ length: 25 }, (_, i) => item("short-" + i, 0, 0.1, true)), item("long", 0, 10)];
+    const clips = generate(pool, [slot(1, 4), { ...slot(1, 4), start: 4 }], {}, { variance: 0, order: "source" });
+    expect(clips.map((c) => c.sceneId)).toEqual(["long", "long"]);
+  });
+
+  it("fills both sides of a pin covering the middle of a slot without changing its stage", () => {
+    const settings = defaultSettings("t");
+    const pin = clip("1", 0.7, 0.5, { pinned: true });
+    const clips = fillSlots(project(), [slot(1, 2), { ...slot(0), start: 2 }], [1, 0], [[item("2")], [item("3")]],
+      { seed: 7, ...settings.select, ...settings.style, transitionOn: "cut" }, { speedMaps: {}, speedPct: () => null }, [pin]);
+    expect(clips.map((c) => [c.sceneId, c.start, c.duration])).toEqual([["3", 0, 0.7], ["3", 1.2, 0.8], ["2", 2, 1]]);
+    expect(clips[1].transitionIn).toBeNull();
   });
 });

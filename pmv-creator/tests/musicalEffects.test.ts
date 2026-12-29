@@ -4,6 +4,7 @@ import { effectFrame, effectTimeline, type EffectTimeline } from "../src/fx/time
 import { DEFAULT_EFFECTS, EFFECTS, withEffects } from "../src/model/effects";
 import { createPicture } from "../src/model/pictures";
 import { migrateProject } from "../src/model/project";
+import { Compositor } from "../src/ui/preview/compositor";
 import { clip, project } from "./helpers";
 
 const song = (t: number) => t >= 8 - 1e-6 ? 1 : 0.1;
@@ -83,6 +84,31 @@ describe("musical effects", () => {
     expect(transition.fx?.strobe).toBeUndefined();
   });
 
+  it("counts every other loud bar in the project's meter, preserving the legacy eight-beat pattern", () => {
+    const p = project([clip("1", 0, 15)]);
+    p.beatGrid.beatsPerBar = 3;
+    p.effects = { ...DEFAULT_EFFECTS, invert: true };
+    const music = (t: number) => t >= 3 ? 1 : 0.1;
+    expect(effectTimeline(p, music)!.inverts.map((x) => x.t0)).toEqual([3, 4, 8, 12]);
+    p.effects.musical = true;
+    expect(effectTimeline(p, music)!.inverts.map((x) => x.t0)).toEqual([3, 6, 9, 12]);
+  });
+
+  it("keeps a title off a fade made possible by a preceding stutter at the source's end", () => {
+    const p = project([
+      clip("1", 0, 8, { sourceIn: 92 }),
+      clip("2", 8, 24, { sourceIn: 0, transitionIn: { type: "fadeblack", duration: 0.15 } }),
+    ]);
+    p.effects = { ...DEFAULT_EFFECTS, musical: true, text: true, words: "GO", stutter: true };
+    const tl = effectTimeline(p, (t) => t < 4 || t >= 8 ? 1 : 0.1)!;
+    expect(tl.stutters.some((t) => t < 4)).toBe(true);
+    const transition = buildRenderPlan(p, tl).plan.pieces.find((piece) => piece.kind === "xfade")!;
+    expect(transition.frames).toBe(3);
+    expect(transition.fx?.text).toBeUndefined();
+    expect(effectFrame(tl, 8).text).toBeNull();
+    expect(effectFrame(tl, 243 / 30).text?.word).toBe("GO");
+  });
+
   it("preserves old projects and the selected pulse grid, even without audio analysis", () => {
     const p = denseCut(false);
     delete p.effects.musical;
@@ -122,5 +148,22 @@ describe("musical effects", () => {
       }
     }
     expect(frame).toBe(960);
+  });
+
+  it("draws the rendered zoom even when the preview clock is near the end of a fractional-rate frame", () => {
+    const p = project([clip("1", 0, 4)]);
+    p.output.fps = 29.97;
+    p.effects = { ...DEFAULT_EFFECTS, musical: true, zoom: true };
+    const tl = effectTimeline(p)!;
+    const zoom = buildRenderPlan(p, tl).plan.pieces[0].fx!.zoom!;
+    let drawn = 1;
+    const ctx = { save() {}, restore() {}, fillRect() {}, translate() {}, scale(x: number) { drawn = x; } };
+    const canvas = { width: 640, height: 360, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    const compositor = new Compositor(canvas);
+    const view = { layers: [], wash: { alpha: 0, color: "" }, layout: null };
+    for (const t of [0, 0.9, 1, 1.9]) {
+      compositor.draw(view, null, { tl, t: t / tl.fps });
+      expect(drawn).toBeCloseTo(zoom[Math.floor(t)], 5);
+    }
   });
 });

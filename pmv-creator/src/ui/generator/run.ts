@@ -141,13 +141,14 @@ export interface RunOutcome {
 
 export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead: number, status: Status): Promise<RunOutcome> {
   s = { ...s, clips: normalizeMaterialOptions(s.clips), style: { ...s.style, pictures: pictureSettings(s.style.pictures) } };
-  const range = generationRange(p, s.target, playhead);
-  if (!(range.to > range.from)) throw new Error(t("No range: without music choose “Bars” from the playhead."));
+  const range = generationRange(p, s.target, playhead, s.cut.mode);
+  if (!(range.to > range.from)) throw new Error(p.audio || s.target.range === "bars" ? t("No time left in this range.") : t("No range: without music choose “Bars” from the playhead."));
 
   status(t("Loading clips from Stash…"));
   const { pools, sources } = await collectPools(s.clips, p, s.seed);
-  if (!pools.some((x) => x.length)) throw new Error(t("No matching clips – loosen the filters."));
-  const usable = pools.flat().flatMap((it) => allowedParts(it, p.exclusions));
+  const all = { ...p.sources, ...Object.fromEntries(sources.map((x) => [x.sceneId, x])) };
+  const usable = pools.flat().flatMap((it) => allowedParts(it, p.exclusions, all[it.snippet.sceneId]?.duration));
+  if (!usable.length) throw new Error(t("No matching clips – loosen the filters."));
   const material = { mode: s.clips.materialMode ?? "whole", availableSeconds: materialSeconds(usable) };
 
   let energy;
@@ -158,7 +159,6 @@ export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead
   }
 
   let speedMaps: Record<string, SpeedSpot[]> = {};
-  const all = { ...p.sources, ...Object.fromEntries(sources.map((x) => [x.sceneId, x])) };
   let mapped = 0, measuredScenes = 0;
   if (s.select.paceMatch && energy && usable.length) {
     const measured = await measureScenes(usable, all, !!s.select.sampleOriginals, status);
@@ -187,7 +187,7 @@ export async function runGenerator(p: PmvProject, s: GeneratorSettings, playhead
   if (onto?.locked) throw new Error(t("Track {name} is locked – unlock it (L) to generate onto it.", { name: onto.name }));
 
   let synced = 0;
-  if (s.select.beatSync && built.result.clips.length) {
+  if (s.select.beatSync && built.stats.clips) {
     // the clips of every field of the split screens too
     const lists = [built.result.clips, ...built.result.fields];
     const rhythms = await measureRhythms(lists.flat(), all, status, built.result.sourceWindows);

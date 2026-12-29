@@ -7,10 +7,10 @@ import { overlapsExclusion } from "../culling/culling";
 import { DEFAULT_EFFECTS, type EffectId, type EffectSettings, withEffects } from "../model/effects";
 import { LAYOUT_INFO, type LayoutRange, type SplitDir, carveLayouts, cleanLayouts, groupTrackIndex } from "../model/layouts";
 import type { Clip, PmvProject, Snippet, SourceMedia } from "../model/project";
-import { audioEnd, clipEnd } from "../model/project";
-import { carve, ensureTracks } from "../timeline/ops";
+import { audioEnd, clipEnd, clipSourceOut } from "../model/project";
+import { MAX_SPEED, MIN_SPEED, carve, ensureTracks } from "../timeline/ops";
 import { EPS, beatLength, nearestGridTime } from "../timeline/time";
-import { type FillContext, type FillOptions, type OffsetMode, type PickOrder, type TransitionPick, type TransitionPolicy, type TransitionWhen, fillGroupsSteps } from "./assemble";
+import { type FillContext, type FillOptions, type OffsetMode, type PickOrder, type TransitionPick, type TransitionPolicy, type TransitionWhen, boundedItem, fillGroupsSteps } from "./assemble";
 import { finish, finishAsync } from "./cooperate";
 import { FULL_ONLY, LAYOUT_PICKS, type LayoutChoice, type LayoutPick, layoutRanges, layoutSlots, planLayouts, snapLayouts, usesSplit, withLayouts } from "./layouts";
 import { type ClipOptions, type MaterialItem, type Shape, materialSeconds, sourceWindow } from "./material";
@@ -173,21 +173,27 @@ export function applyMood(s: GeneratorSettings, mood: Mood): GeneratorSettings {
 }
 
 /** Generated range: the song, from the (bar-snapped) playhead to its end, or N bars from the playhead. */
-export function generationRange(p: PmvProject, target: TargetOptions, playhead: number): { from: number; to: number } {
+export function generationRange(p: PmvProject, target: TargetOptions, playhead: number, mode?: CutOptions["mode"]): { from: number; to: number } {
   const g = p.beatGrid;
   const bar = beatLength(g) * g.beatsPerBar;
   const songEnd = p.audio ? audioEnd(p.audio) : 0;
-  if (target.range === "song") return { from: p.audio ? p.audio.start : 0, to: songEnd };
   let from = nearestGridTime(playhead, g, g.beatsPerBar);
   if (from < playhead - EPS) from += bar;
-  from = Math.max(0, from);
-  if (target.range === "playhead") return { from, to: songEnd };
-  return { from, to: from + Math.max(1, target.bars) * bar };
+  from = target.range === "song" ? p.audio?.start ?? 0 : Math.max(0, from);
+  const to = target.range === "bars" ? from + Math.max(1, target.bars) * bar : songEnd;
+  return templateRange(p, { from, to }, mode);
+}
+
+function templateRange(p: PmvProject, range: { from: number; to: number }, mode?: CutOptions["mode"]) {
+  const tpl = mode === "template" ? p.cutTemplate : null;
+  if (!tpl) return range;
+  const end = templateShift(tpl, p.audio, range.from) + tpl.duration;
+  return { ...range, to: Math.max(range.from, Math.min(range.to, end)) };
 }
 
 export interface GenerationResult {
   /** Transient limits for motion sync even when the bin is not updated. */
-  sourceWindows?: Record<string, Pick<Snippet, "in" | "out">>;
+  sourceWindows?: Record<string, Pick<Snippet, "in" | "out"> & { syncEnd?: number }>;
   pictures?: PictureClip[];
   images?: ImageMedia[];
   /** The track of the clips – with split screens the bottom one (V1: full screen and the first field). */
@@ -230,19 +236,20 @@ const MIN_PART = 1;
  * Excluded ranges are cut out of a candidate (what is left of a scene stays usable); a marker clip that
  * touches an exclusion is dropped as a whole.
  */
-export function allowedParts(it: MaterialItem, exclusions: PmvProject["exclusions"]): MaterialItem[] {
+export function allowedParts(candidate: MaterialItem, exclusions: PmvProject["exclusions"], fileDuration = 0): MaterialItem[] {
+  const it = boundedItem(candidate, fileDuration);
+  if (!it) return [];
   const sn = it.snippet;
-  if (sn.out - sn.in < MIN_PART / 10) return [];
   if (!overlapsExclusion(exclusions, sn.sceneId, sn.in, sn.out)) return [it];
   if (it.fixedStart) return [];
   const ex = exclusions.filter((x) => x.sceneId === sn.sceneId && x.in < sn.out && x.out > sn.in).sort((a, b) => a.in - b.in);
   const parts: Array<[number, number]> = [];
   let cursor = sn.in;
   for (const x of ex) {
-    if (x.in - cursor >= MIN_PART) parts.push([cursor, x.in]);
+    if (x.in - cursor >= MIN_PART - EPS) parts.push([cursor, x.in]);
     cursor = Math.max(cursor, x.out);
   }
-  if (sn.out - cursor >= MIN_PART) parts.push([cursor, sn.out]);
+  if (sn.out - cursor >= MIN_PART - EPS) parts.push([cursor, sn.out]);
   return parts.map(([a, b], k) => ({ ...it, snippet: { ...sn, id: `${sn.id}-${k}`, in: a, out: b } }));
 }
 
@@ -253,7 +260,7 @@ export function projectMaterialSeconds(p: PmvProject, c: ClipOptions): number {
   const ranges = c.source === "bin" && c.materialMode === "ranges" ? p.bin : ids.map((sceneId) => ({
     id: sceneId, sceneId, markerId: null, label: p.sources[sceneId]?.title ?? sceneId, tags: [], ...sourceWindow(p.sources[sceneId]?.duration ?? 0, c.skipPercent),
   }));
-  return materialSeconds(ranges.flatMap((snippet) => allowedParts({ snippet, fixedStart: !!snippet.markerId, performers: [] }, p.exclusions)));
+  return materialSeconds(ranges.flatMap((snippet) => allowedParts({ snippet, fixedStart: !!snippet.markerId, performers: [] }, p.exclusions, p.sources[snippet.sceneId]?.duration)));
 }
 
 /** How many field groups the tracks can take: from V1 up to the first locked or hidden one (missing tracks are added). */
@@ -286,7 +293,7 @@ export function buildGenerationAsync(p: PmvProject, s: GeneratorSettings, range:
 export function planSequence(p: PmvProject, s: GeneratorSettings, range: { from: number; to: number }, energy?: EnergyFn, hasMaterial = true) {
   const tpl = s.cut.mode === "template" ? p.cutTemplate : null;
   const shift = tpl ? templateShift(tpl, p.audio, range.from) : 0;
-  if (tpl) range = { ...range, to: Math.min(range.to, shift + tpl.duration) };
+  range = templateRange(p, range, s.cut.mode);
   const beats = analyzeBeats(p.beatGrid, range.from, range.to, energy);
   const beatLen = beatLength(p.beatGrid);
   // split screens (and clip shapes per layout): where which layout plays; its changes are cuts. Only layouts whose
@@ -300,7 +307,7 @@ export function planSequence(p: PmvProject, s: GeneratorSettings, range: { from:
     ? []
     : tpl
       ? templateSlots(beats, p.beatGrid, range.from, range.to, tpl.cuts.map((c) => c + shift), tpl.flashes.map((f) => f + shift))
-      : planCuts(beats, p.beatGrid, range.from, range.to, s.cut.mode === "template" ? { ...s.cut, mode: "auto" } : s.cut, planned.slice(1).map((x) => x.t));
+      : planCuts(beats, p.beatGrid, range.from, range.to, s.cut.mode === "template" ? { ...s.cut, mode: "auto" } : s.cut, planned.slice(1).map((x) => x.t), p.output.fps);
   const steps = tpl ? snapLayouts(planned, slots) : planned;
   if (steps.length && slots.length) {
     const { width, height } = p.output;
@@ -314,7 +321,7 @@ function* generationSteps(p: PmvProject, s: GeneratorSettings, requested: { from
   const sourceMap = { ...p.sources, ...Object.fromEntries(input.sources.map((x) => [x.sceneId, x])) };
   const withSources = { ...p, sources: sourceMap };
   // Candidates without excluded parts. A stage without clips borrows from the others.
-  const usable = input.pools.map((pool) => pool.flatMap((it) => allowedParts(it, p.exclusions)));
+  const usable = input.pools.map((pool) => pool.flatMap((it) => allowedParts(it, p.exclusions, sourceMap[it.snippet.sceneId]?.duration)));
   const all = usable.flat();
   const pools = usable.map((pool) => (pool.length ? pool : all));
   const st = s.style;
@@ -337,6 +344,16 @@ function* generationSteps(p: PmvProject, s: GeneratorSettings, requested: { from
     for (const clip of filled.flat()) {
       const sn = clip.snippetId && byId.get(clip.snippetId);
       if (sn) sourceWindows[clip.id] = { in: sn.in, out: sn.out };
+    }
+    // Sync only moves forward. Keep the next reserved source interval clear across fields
+    // and pins without shrinking the analysis probe or changing pre-existing repeats.
+    if ((s.select.variance ?? 100) >= 100) {
+      const bySource = [...filled.flat(), ...pins.flat()].sort((a, b) => a.sceneId.localeCompare(b.sceneId) || a.sourceIn - b.sourceIn);
+      for (let i = 1; i < bySource.length; i++) {
+        const prev = bySource[i - 1], next = bySource[i];
+        const win = sourceWindows[prev.id];
+        if (win && prev.sceneId === next.sceneId) win.syncEnd = Math.max(clipSourceOut(prev), next.sourceIn);
+      }
     }
   }
   if (!s.target.addToBin) filled = filled.map((list) => list.map((c) => ({ ...c, snippetId: null })));
@@ -374,13 +391,14 @@ export function applyBeatSync(clips: Clip[], rhythms: Record<string, Rhythm | nu
   let synced = 0;
   const out = clips.map((c) => {
     const r = rhythms[c.id];
-    if (!r || r.q < 0.35 || c.pinned) return c;
+    if (!r || !(r.q >= 0.35) || !(r.period > 0) || !Number.isFinite(r.turn) || c.pinned) return c;
     const rate = beatFit(r.period / c.speed, bpm) ?? (r.half ? beatFit(r.half / c.speed, bpm) : null);
     if (rate == null) return c;
     const speed = Math.abs(rate - 1) > 0.002 ? Math.round(c.speed * rate * 1e4) / 1e4 : c.speed;
+    if (!(speed >= MIN_SPEED && speed <= MAX_SPEED)) return c;
     const dur = fileDuration(c.sceneId);
     const win = windows[c.id];
-    const limit = Math.min(dur > 0 ? dur : Infinity, win?.out ?? Infinity);
+    const limit = Math.min(dur > 0 ? dur : Infinity, win?.out ?? Infinity, win?.syncEnd ?? Infinity);
     const fits = (start: number) => start >= (win?.in ?? 0) - EPS && start + c.duration * speed <= limit + EPS;
     if (!fits(c.sourceIn)) return c;
     const step = r.half || r.period;
@@ -410,7 +428,7 @@ export function applyGeneration(p: PmvProject, r: GenerationResult): PmvProject 
   const need = Math.max(1, ...layouts.map((x) => LAYOUT_INFO[x.kind].groups));
   const q = layouts.length ? ensureTracks(p, need) : p;
   const idx = q.tracks.findIndex((t) => t.id === r.trackId);
-  if (idx < 0 || q.tracks[idx].locked || !r.clips.length) return p;
+  if (idx < 0 || q.tracks[idx].locked || (!r.clips.length && !r.fields?.some((field) => field.length))) return p;
   const sources = { ...p.sources, ...Object.fromEntries(r.sources.map((x) => [x.sceneId, x])) };
 
   // snippets that already exist (same marker, or same scene range) are reused instead of duplicated
@@ -422,7 +440,7 @@ export function applyGeneration(p: PmvProject, r: GenerationResult): PmvProject 
     else bin.push(sn);
   }
   const minDur = 1 / p.output.fps;
-  const end = Math.max(r.to, ...r.clips.map((c) => c.start + c.duration));
+  const end = r.clips.reduce((end, c) => Math.max(end, clipEnd(c)), r.to);
   const tracks = q.tracks.slice();
   /** New clips on track i: pinned clips stay (also with "clear the track first"), the new ones give way to them. */
   const place = (i: number, list: Clip[], keep: (others: Clip[]) => Clip[]) => {

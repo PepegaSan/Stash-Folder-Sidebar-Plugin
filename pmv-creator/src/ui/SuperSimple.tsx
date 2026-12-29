@@ -78,7 +78,7 @@ export function SuperSimple() {
         setBusy(message);
       });
       if (token.cancelled || !alive.current || getState().present !== original) return;
-      if (!result.result.clips.length) throw new Error(t("No suitable clips found. Adjust the material and try again."));
+      if (!result.stats.clips) throw new Error(t("No suitable clips found. Adjust the material and try again."));
       dispatch({ type: "generate/apply", result: result.result });
       dispatch({ type: "ui", patch: { clipPreset: null } });
       setSummary([clipSummary(result.stats), motionSummary(result)].filter(Boolean).join(" · "));

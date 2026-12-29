@@ -13,7 +13,7 @@ import { readAdvanced, readSuperSimple, readWaveforms } from "./prefs";
 import type { EffectSettings } from "../model/effects";
 import type { LayoutRange } from "../model/layouts";
 import { cleanPictures, carvePictures, pictureEnd, type PictureClip, type ImageMedia } from "../model/pictures";
-import type { AudioTrack, BeatGrid, Clip, CutTemplate, Exclusion, OutputSettings, PmvProject, Snippet, SourceMedia, TimelineMarker, Track, Transition } from "../model/project";
+import { cleanBeatGrid, type AudioTrack, type BeatGrid, type Clip, type CutTemplate, type Exclusion, type OutputSettings, type PmvProject, type Snippet, type SourceMedia, type TimelineMarker, type Track, type Transition } from "../model/project";
 import {
   type ClipPatch,
   type ClipSourceInput,
@@ -209,7 +209,7 @@ export function applyEdit(p: PmvProject, a: EditAction): PmvProject {
     case "audio/update":
       return p.audio ? { ...p, audio: { ...p.audio, ...a.patch } } : p;
     case "grid/update":
-      return { ...p, beatGrid: { ...p.beatGrid, ...a.patch } };
+      return { ...p, beatGrid: cleanBeatGrid(a.patch, p.beatGrid) };
     case "output/update":
       return { ...p, output: { ...p.output, ...a.patch } };
     case "effects/update":

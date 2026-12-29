@@ -2,7 +2,7 @@
  * Generator stage "cutting": beats with energy and drops -> beat-aligned slots.
  * The automatic pace follows the PMV Generator's table. The editor can look ahead to accents and the end.
  */
-import type { AudioTrack, BeatGrid } from "../model/project";
+import { MAX_BPM, MIN_BPM, type AudioTrack, type BeatGrid } from "../model/project";
 import { EPS, beatIndexAt, beatLength, clamp, timeOfBeat } from "../timeline/time";
 import type { Shape } from "./material";
 
@@ -40,8 +40,15 @@ export function peaksEnergy(peaks: Float32Array, peaksPerSecond: number, audio: 
   };
 }
 
+// The generator preview also runs while the user is editing grid settings.
+function validRange(grid: BeatGrid, from: number, to: number): boolean {
+  return grid.bpm >= MIN_BPM && grid.bpm <= MAX_BPM && Number.isInteger(grid.beatsPerBar) && grid.beatsPerBar >= 1 && grid.beatsPerBar <= 16 &&
+    to > from + EPS && Number.isSafeInteger(Math.floor(beatIndexAt(from, grid))) && Number.isSafeInteger(Math.ceil(beatIndexAt(to, grid)));
+}
+
 /** Beats in [from, to). Scale to the song's dynamics, with headroom for quiet and compressed tracks. */
 export function analyzeBeats(grid: BeatGrid, from: number, to: number, energy?: EnergyFn, legacy = false): BeatInfo[] {
+  if (!validRange(grid, from, to)) return [];
   const bpb = grid.beatsPerBar;
   const first = beatIndexAt(from, grid);
   const idx: number[] = [];
@@ -206,21 +213,26 @@ function autoStarts(beats: BeatInfo[], grid: BeatGrid, to: number, o: CutOptions
 }
 
 /** `forced`: times that must be cuts (where a split screen changes) – the count towards the next cut starts there. */
-export function planCuts(beats: BeatInfo[], grid: BeatGrid, from: number, to: number, o: CutOptions, forced: number[] = []): Slot[] {
-  if (!beats.length || to <= from + EPS) return [];
+export function planCuts(beats: BeatInfo[], grid: BeatGrid, from: number, to: number, o: CutOptions, forced: number[] = [], fps = 120): Slot[] {
+  if (!beats.length || !validRange(grid, from, to)) return [];
   let starts: number[] = [];
   const must = (t: number) => forced.some((f) => Math.abs(f - t) < EPS);
 
   if (o.mode === "auto") {
     starts = autoStarts(beats, grid, to, o, must);
   } else if (o.mode === "pattern") {
-    const pattern = o.pattern.filter((x) => x > 0);
+    // Ignore steps shorter than one output frame. Tiny increments can even leave b unchanged.
+    const rate = Number.isFinite(fps) && fps > 0 ? Math.min(fps, 120) : 120;
+    const minStep = grid.bpm / (60 * rate);
+    const pattern = Array.isArray(o.pattern) ? o.pattern.filter((x) => Number.isFinite(x) && x >= minStep) : [];
+    if (!pattern.length) pattern.push(Math.max(2, minStep));
     starts.push(beats[0].t);
     // counted from the first full beat, so a range that starts between beats keeps its cuts on the grid
     let b = Math.ceil(beatIndexAt(beats[0].t, grid) - 1e-6);
     for (let k = 0; ; k++) {
-      b += pattern.length ? pattern[k % pattern.length] : 2;
-      if (timeOfBeat(b, grid) >= to - EPS) break;
+      const next = b + pattern[k % pattern.length];
+      if (!(next > b) || timeOfBeat(next, grid) >= to - EPS) break;
+      b = next;
       starts.push(timeOfBeat(b, grid));
     }
     if (forced.length) starts = [...starts, ...forced.filter((f) => f > from + EPS && f < to - EPS && !starts.some((s) => Math.abs(s - f) < EPS))].sort((a, b) => a - b);

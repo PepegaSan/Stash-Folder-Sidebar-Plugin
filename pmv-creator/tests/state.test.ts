@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { parseSceneIdInput } from "../src/culling/culling";
+import { DEFAULT_OUTPUT, migrateProject } from "../src/model/project";
 import { editorReducer, initialEditorState } from "../src/state/reducer";
 import { clip, project } from "./helpers";
 
 describe("editorReducer", () => {
+  it("keeps the beat grid usable after extreme tempo edits or an invalid import", () => {
+    const p = migrateProject({ tracks: [], output: { fps: 0 }, beatGrid: { bpm: 0, beatsPerBar: 0, offset: -3 } });
+    expect(p.tracks.length).toBeGreaterThan(0);
+    expect(p.output.fps).toBe(DEFAULT_OUTPUT.fps);
+    expect(p.beatGrid).toEqual({ bpm: 20, beatsPerBar: 1, offset: 0 });
+    const raised = editorReducer(initialEditorState(p), { type: "grid/update", patch: { bpm: 480, beatsPerBar: 3.8, offset: 0.125 } });
+    expect(raised.present.beatGrid).toEqual({ bpm: 300, beatsPerBar: 4, offset: 0.125 });
+    const invalid = editorReducer(raised, { type: "grid/update", patch: { bpm: Infinity, beatsPerBar: NaN, offset: 1e40 } });
+    expect(invalid.present.beatGrid).toEqual(raised.present.beatGrid);
+  });
+
   it("clears the cut in one undo step, preserves project material and respects locked tracks", () => {
     const p = project([clip("1", 0, 2)]);
     p.markers = [{ id: "m", time: 1, label: "Beat" }];

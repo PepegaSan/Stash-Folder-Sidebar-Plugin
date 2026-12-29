@@ -53,7 +53,26 @@ async function candidates(p: PmvProject): Promise<Candidates> {
 }
 
 const withSources = (p: PmvProject, sources: SourceMedia[]): PmvProject => ({ ...p, sources: { ...p.sources, ...Object.fromEntries(sources.map((s) => [s.sceneId, s])) } });
-const randomSeed = () => Math.floor(Math.random() * 0x7fffffff);
+/** Repeated manual picks evolve with the material. Generated clip IDs differ between runs. */
+function replacementSeed(p: PmvProject, clipIds: string[]): number {
+  const targets = new Set(clipIds);
+  let seed = p.generator?.settings.seed ?? 1;
+  for (const track of p.tracks) for (const c of track.clips) if (targets.has(c.id)) {
+    const key = `${c.sceneId}/${c.start}/${c.sourceIn}/${c.duration}`;
+    for (let i = 0; i < key.length; i++) seed = Math.imul(seed ^ key.charCodeAt(i), 16777619);
+  }
+  return seed >>> 0;
+}
+
+function stillCurrent(p: PmvProject, getState: () => EditorState, dispatch: Dispatch) {
+  const current = getState().present;
+  if (current === p) return true;
+  if (current.id !== p.id) {
+    dispatch({ type: "ui", patch: { clipTask: null } });
+    return false;
+  }
+  throw new Error(t("The project changed. Try replacing the clip again."));
+}
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 let busy = false;
@@ -69,11 +88,12 @@ export async function anotherClip(getState: () => EditorState, dispatch: Dispatc
   try {
     const p = getState().present;
     const c = await candidates(p);
+    if (!stillCurrent(p, getState, dispatch)) return;
     const avoid: Record<string, string[]> = {};
     for (const tr of p.tracks) for (const x of tr.clips) if (clipIds.includes(x.id)) avoid[x.id] = [...(rolledAway.get(x.id) ?? []), x.sceneId].slice(-AVOID);
-    const changes = rerollClips(withSources(p, c.sources), clipIds, c.pools, { ...c.opts, seed: randomSeed(), avoid });
-    for (const id of Object.keys(avoid)) rolledAway.set(id, avoid[id]);
-    if (!changes.length) throw new Error(t("No other clip found – every candidate of the last generator run is this scene."));
+    const changes = rerollClips(withSources(p, c.sources), clipIds, c.pools, { ...c.opts, seed: replacementSeed(p, clipIds), avoid });
+    if (!changes.length) throw new Error(t("No suitable replacement found. Check the filters and available clip lengths."));
+    for (const ch of changes) rolledAway.set(ch.clipId, avoid[ch.clipId]);
     const used = new Set(changes.map((x) => x.sceneId));
     dispatch({ type: "clips/material", changes, sources: c.sources.filter((s) => used.has(s.sceneId)) });
     dispatch({ type: "ui", patch: { clipTask: null } });
@@ -99,7 +119,8 @@ export async function sceneOut(getState: () => EditorState, dispatch: Dispatch, 
     const out = { ...p, exclusions: [...p.exclusions, exclusion] };
     const clipIds = p.tracks.filter((tr) => !tr.locked).flatMap((tr) => tr.clips.filter((c) => c.sceneId === sceneId).map((c) => c.id));
     const c = await candidates(out);
-    const changes = rerollClips(withSources(out, c.sources), clipIds, c.pools, { ...c.opts, seed: randomSeed() });
+    if (!stillCurrent(p, getState, dispatch)) return;
+    const changes = rerollClips(withSources(out, c.sources), clipIds, c.pools, { ...c.opts, seed: replacementSeed(p, clipIds) });
     const used = new Set(changes.map((x) => x.sceneId));
     dispatch({ type: "clips/material", changes, sources: c.sources.filter((s) => used.has(s.sceneId)), exclusions: [exclusion] });
     const left = clipIds.length - changes.length;

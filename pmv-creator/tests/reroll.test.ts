@@ -77,6 +77,27 @@ describe("📌 kept clips and generating again", () => {
 });
 
 describe("🎲 another clip", () => {
+  const opts = { seed: 7, variety: true, followTimeline: false, range: null };
+  it("honours both marker boundaries, including a file trimmed since the marker was created", () => {
+    const c = clip("1", 0, 2);
+    const p = project([], [c]);
+    const replace = (a: number, b: number) => rerollClips(p, [c.id], [[item("2", a, b, { fixedStart: true })]], opts);
+    expect(replace(99, 110)[0]).toMatchObject({ sourceIn: 99, speed: 0.5 });
+    expect(replace(10, 10.25)[0]).toMatchObject({ sourceIn: 10, speed: 0.125 });
+    expect(replace(10, 10.19)).toEqual([]);
+    expect(replace(102, 110)).toEqual([]);
+    expect(rerollClips(p, [c.id], [[item("2", 99, 110), item("3", 5, 12)]], opts)[0]).toMatchObject({ sceneId: "3", speed: 1 });
+  });
+
+  it("keeps the whole replacement before an exclusion near the end of the song", () => {
+    const c = clip("1", 98, 2);
+    const p = project([], [c]);
+    p.exclusions = [{ sceneId: "2", in: 20, out: 22, id: "x", markerId: null }];
+    const [ch] = rerollClips(p, [c.id], [[item("2", 16, 22)]], { ...opts, followTimeline: true, range: { from: 0, to: 100 } });
+    expect(ch.sourceIn).toBeGreaterThanOrEqual(16);
+    expect(ch.sourceIn + ch.speed * c.duration).toBeLessThanOrEqual(20);
+  });
+
   /** V1: scenes 1 2 3 1 2 3 …, 2 s each. */
   const lane = () => {
     const clips: Clip[] = [];

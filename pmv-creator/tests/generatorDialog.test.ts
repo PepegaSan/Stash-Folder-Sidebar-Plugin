@@ -2,7 +2,7 @@
 /** The generator dialog's simple choices: when to cut (like the PMV Generator) and settings saved by older versions. */
 import { describe, expect, it } from "vitest";
 import { MOODS, applyMood, defaultSettings, moodEffects } from "../src/generator/generate";
-import { chooseCut, cutChoiceOf, loadSaved, withPreset } from "../src/ui/generator/GeneratorDialog";
+import { chooseCut, cutChoiceOf, fixedCutOptions, loadSaved, withPreset } from "../src/ui/generator/GeneratorDialog";
 import { HELPER_FOR_FFMPEG8, HELPER_FOR_LOOKS, HELPER_FOR_SPLIT, helperFor, olderVersion } from "../src/ui/PcRender";
 
 describe("render helper versions", () => {
@@ -25,6 +25,11 @@ describe("render helper versions", () => {
 });
 
 describe("when to cut", () => {
+  it("uses the current meter for bars and preserves a saved four-beat choice", () => {
+    expect(fixedCutOptions(3, 4)).toEqual([[1, "1 beat"], [2, "2 beats"], [3, "bar"], [4, "4 beats"], [6, "2 bars"]]);
+    expect(fixedCutOptions(2, 2).map(([v]) => v)).toEqual([1, 2, 4]);
+  });
+
   it("enables scene matching and spaced accents for new runs and keeps explicit preset choices", () => {
     const defaults = defaultSettings("v");
     expect(defaults.select).toMatchObject({ paceMatch: true, beatSync: false, sampleOriginals: false });

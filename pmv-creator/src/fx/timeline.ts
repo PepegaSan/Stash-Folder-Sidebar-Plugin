@@ -160,7 +160,9 @@ export function effectTimeline(p: PmvProject, energy?: EnergyFn, measure?: Measu
     if (fx.rgb && drop) tl.rgb.push({ t, amt: 26 / REF_W, dur: 0.45 });
     else if (fx.rgb && ((e > 0.62 && (bar || cut)) || (attack && e >= 0.45))) tl.rgb.push({ t, amt: (6 + 12 * e) / REF_W, dur: 0.14 });
     if (fx.tunnel && drop) tl.tunnels.push({ t, dur: Math.min(1.2, len * 2) });
-    if (fx.invert && (drop || (e > 0.85 && ((n % 8) + 8) % 8 === 0))) tl.inverts.push(span(B.t, B.t + len / 4));
+    // Legacy projects count eight beats, regardless of the configured meter.
+    const alternateBar = fx.musical ? bar && n % (2 * grid.beatsPerBar) === 0 : n % 8 === 0;
+    if (fx.invert && (drop || (e > 0.85 && alternateBar))) tl.inverts.push(span(B.t, B.t + len / 4));
     if (words.length && (drop || (bar && e > 0.6 && fxHash(n, 7, 1) < 0.45))) {
       const word = words[Math.floor(fxHash(n, 7, 2) * words.length)];
       tl.texts.push({ t, word, size: textSize(word, tl.aspect, measure) });
@@ -188,22 +190,36 @@ export function effectTimeline(p: PmvProject, energy?: EnergyFn, measure?: Measu
   tl.pulses.sort((a, b) => a.t - b.t);
   tl.strobes.sort(byStart);
   tl.flashes.sort((a, b) => a.t - b.t);
-  if (fx.musical) spaceAccents(tl, p, segs, accents);
+  if (fx.musical) {
+    spaceAccents(tl, p, segs, accents);
+    // A jump back into a source can supply missing handle frames for the following fade.
+    // Recheck the surviving accents against the same cuts the preview and renderer will use.
+    // Delaying a title can displace a later jump. Only repeat when the set of jumps shrinks.
+    if (tl.stutters.length && segs.some((seg) => isFlashFade(seg.clip?.transitionIn?.type))) {
+      let jumps;
+      do {
+        jumps = tl.stutters.length;
+        spaceAccents(tl, p, segs, accents, withStutters(segs, tl, fps));
+      } while (tl.stutters.length < jumps);
+    }
+  }
   return tl;
 }
+
+const isFlashFade = (type?: string) => type === "fadewhite" || type === "fadeblack";
 
 /**
  * Keep the continuous look, pulse and divider glow. Give competing foreground effects one shared rhythm:
  * a stronger event within the recovery time wins, even when it comes later (e.g. a fill just before a drop).
  * Work on whole events, never on a frame-by-frame mask: text, tunnels and stutters also drive the render plan.
  */
-function spaceAccents(tl: EffectTimeline, p: PmvProject, segs: Segment[], accents: Map<number, number>): void {
+function spaceAccents(tl: EffectTimeline, p: PmvProject, segs: Segment[], accents: Map<number, number>, fadeSegs = segs): void {
   const frame = (t: number) => Math.round(t * tl.fps);
   const rest = Math.ceil(Math.max(0.3, beatLength(p.beatGrid) * 1.5) * tl.fps - 1e-6);
   const pictures = cleanPictures(p.pictures).filter((pic) => pic.kind === "flash")
     .map((pic) => ({ from: frame(pic.start), to: frame(pictureEnd(pic)) })).filter((pic) => pic.to > pic.from);
-  const fades = resolveTransitions(p, segs).flatMap((tr, k) => tr && (tr.type === "fadewhite" || tr.type === "fadeblack")
-    ? [{ from: segs[k].startFrame - tr.before, to: segs[k].startFrame + tr.after }] : []);
+  const fades = resolveTransitions(p, fadeSegs).flatMap((tr, k) => tr && isFlashFade(tr.type)
+    ? [{ from: fadeSegs[k].startFrame - tr.before, to: fadeSegs[k].startFrame + tr.after }] : []);
   // A short white or black transition already marks the cut. Let the title or tunnel follow its reveal,
   // within the same half-beat, so a flash on every drop does not hide every drop-only effect.
   for (const event of [...tl.texts, ...tl.tunnels]) {

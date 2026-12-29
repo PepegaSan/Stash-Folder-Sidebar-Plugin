@@ -90,7 +90,13 @@ export function cutChoiceOf(cut: CutOptions): CutChoice | null {
   return cut.mode === "fixed" && [1, 2, 4].includes(cut.every) ? (String(cut.every) as CutChoice) : null;
 }
 
-/** The mood keeps its name only while its own cutting stays; every 4 beats sits on the bar's "one". */
+/** Keep existing fixed beat counts when the meter changes, without duplicate choices in 1/4 or 2/4. */
+export function fixedCutOptions(bar: number, every: number): Array<[number, string]> {
+  const counts = [...new Set([1, 2, bar, bar * 2, every])].sort((a, b) => a - b);
+  return counts.map((n) => [n, n === bar ? t("bar") : n === 2 * bar ? t("2 bars") : n === 1 ? t("1 beat") : n === 2 ? t("2 beats") : t("{n} beats", { n })]);
+}
+
+/** The mood keeps its name only while its own cutting stays. */
 export function chooseCut(x: GeneratorSettings, v: CutChoice): GeneratorSettings {
   if (v === "template") return { ...x, cut: { ...x.cut, mode: "template" } };
   const cut: CutOptions = v === "auto" ? { ...x.cut, mode: "auto", onGrid: true } : { ...x.cut, mode: "fixed", every: Number(v), onGrid: true };
@@ -138,6 +144,8 @@ const Check = ({ label, checked, onChange, title, disabled }: { label: string; c
 export function GeneratorDialog() {
   const { state, dispatch, transport, backend, getState } = useEditor();
   const project = state.present;
+  const [openedAt] = useState(() => transport.time);
+  useEffect(() => { transport.pause(); }, [transport]);
   const preset = state.ui.generator;
   const adv = state.ui.advanced;
   const defaultTrack = project.tracks[project.tracks.length - 1].id;
@@ -220,7 +228,7 @@ export function GeneratorDialog() {
   const needsFilter = c.source === "saved" && !c.savedFilter;
   // without music there is no song range: N bars from the playhead; simple mode always fills the whole song
   const target = !hasAudio ? { ...s.target, range: "bars" as const } : adv ? s.target : { ...s.target, range: "song" as const };
-  const range = useMemo(() => generationRange(project, target, transport.time), [project, target.range, target.bars, transport.time]);
+  const range = useMemo(() => generationRange(project, target, openedAt, s.cut.mode), [project, target.range, target.bars, openedAt, s.cut.mode]);
   // split screens as they will be generated: only as many fields as there are usable tracks (a locked or hidden one stops them)
   const capacity = fieldCapacity(project);
   const layouts = withinFields(s.style.layouts, capacity);
@@ -228,7 +236,7 @@ export function GeneratorDialog() {
   const limited = LAYOUTS.some((k) => s.style.layouts[k] && !layouts[k]);
   // the tracks the run fills: with split screens V1 and the ones above it for the fields
   const filled = split ? project.tracks.slice(Math.max(0, project.tracks.length - groupsNeeded(layouts))) : project.tracks.filter((x) => x.id === target.trackId);
-  const pins = filled.flatMap((x) => x.clips.filter((c) => c.pinned));
+  const pins = filled.flatMap((x) => x.clips.filter((c) => c.pinned && (target.replaceTrack || (c.start < range.to && c.start + c.duration > range.from))));
   // generated onto another track, the split screens of the range stay (they show V1 and the tracks above it)
   const otherSplits = !split && target.trackId !== project.tracks[project.tracks.length - 1].id && project.layouts.some((x) => x.start < range.to && x.start + x.duration > range.from);
 
@@ -242,13 +250,13 @@ export function GeneratorDialog() {
     setError(null);
     setBusy(t("Starting…"));
     try {
-      const r = await runGenerator(project, { ...next, target }, transport.time, (message) => {
+      const r = await runGenerator(project, { ...next, target }, openedAt, (message) => {
         if (token.cancelled) throw new Error("cancelled");
         setBusy(message);
       });
       if (token.cancelled) return;
       if (getState().present !== project) throw new Error(t("The project changed. Generate again to use the current settings."));
-      if (!r.result.clips.length) throw new Error(pins.length ? t("Every spot is kept (📌) – nothing left to generate.") : t("No clips came out of this."));
+      if (!r.stats.clips) throw new Error(pins.length ? t("Every spot is kept (📌) – nothing left to generate.") : t("No clips came out of this."));
       dispatch({ type: "generate/apply", result: r.result });
       setOutcome(r);
     } catch (e) {
@@ -394,7 +402,7 @@ export function GeneratorDialog() {
                       ["auto", t("Automatic"), t("By the music's energy: calm long, loud short")],
                       ["1", t("Every beat")],
                       ["2", t("Every 2 beats")],
-                      ["4", t("Every 4 beats"), t("One cut per bar, on its “one”")],
+                      ["4", t("Every 4 beats"), project.beatGrid.beatsPerBar === 4 ? t("One cut per bar, on its “one”") : undefined],
                       ["template", t("Like another PMV"), t("Takes over the cuts and flashes of a PMV from your library")],
                     ]}
                   />
@@ -604,7 +612,7 @@ export function GeneratorDialog() {
                       {s.cut.mode === "fixed" && (
                         <>
                           <label>{t("Every")}</label>
-                          <Seg<number> value={s.cut.every} onChange={(v) => setCut({ every: v })} options={[[1, t("1 beat")], [2, t("2 beats")], [4, t("bar")], [8, t("2 bars")]]} />
+                          <Seg<number> value={s.cut.every} onChange={(v) => setCut({ every: v })} options={fixedCutOptions(project.beatGrid.beatsPerBar, s.cut.every)} />
                         </>
                       )}
                       {s.cut.mode === "pattern" && (

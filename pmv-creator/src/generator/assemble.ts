@@ -1,6 +1,7 @@
 /** Generator stage "selection": which clip and which spot of it goes into each slot. */
 import { uid } from "../model/ids";
 import type { Clip, PmvProject, Transition, TransitionType } from "../model/project";
+import { MAX_SPEED, MIN_SPEED } from "../timeline/ops";
 import { EPS, beatLength, clamp } from "../timeline/time";
 import { shapeFits } from "./layouts";
 import type { MaterialItem } from "./material";
@@ -86,12 +87,16 @@ class Pool {
   private queued = new Set<MaterialItem>();
   private uses = new Map<MaterialItem, number>();
   readonly scenes: number;
+  readonly shortest: number;
+  readonly longest: number;
   constructor(
     readonly items: MaterialItem[],
     private order: PickOrder,
     private rnd: () => number,
   ) {
     this.scenes = new Set(items.map((i) => i.snippet.sceneId)).size;
+    this.shortest = items.reduce((len, it) => Math.min(len, it.snippet.out - it.snippet.in), Infinity);
+    this.longest = items.reduce((len, it) => Math.max(len, it.snippet.out - it.snippet.in), 0);
   }
 
   /**
@@ -111,7 +116,7 @@ class Pool {
       if (c < low) [low, best] = [c, i];
     }
     let pick: MaterialItem | null = null;
-    if (reuse && low > threshold) {
+    if (low === Infinity || (reuse && low > threshold)) {
       for (const [it, n] of this.uses) {
         if (this.queued.has(it)) continue;
         // In a small pool the absolute number of uses grows with song length. Keep preference for
@@ -157,7 +162,44 @@ const WRONG_SHAPE = 200;
 /** The scene another field of the split screen shows right now – the same scene twice at once looks like a mistake. */
 const ON_SCREEN = 150;
 
-/** One clip per slot, in timeline order (see fillGroups). */
+/** A saved range may precede a replacement file or extend past its end. Unknown file lengths are 0. */
+export function boundedItem(it: MaterialItem, fileDuration = 0): MaterialItem | null {
+  const s = it.snippet;
+  const a = Math.max(0, s.in), b = fileDuration > 0 ? Math.min(fileDuration, s.out) : s.out;
+  if (!Number.isFinite(b - a) || b - a < 0.1 - EPS) return null;
+  return a === s.in && b === s.out ? it : { ...it, snippet: { ...s, in: a, out: b } };
+}
+
+/** Split only at pin boundaries or when even the longest candidate cannot play at minimum speed. */
+function playableSlots(slots: Slot[], stages: number[], queues: Pool[], pinned: Clip[][], frame: number) {
+  const result: { slot: Slot; stage: number; pin?: Clip }[] = [];
+  slots.forEach((slot, i) => {
+    const stage = queues[stages[i]] ? stages[i] : 0;
+    const end = slot.start + slot.duration;
+    let from = slot.start;
+    const fill = (to: number) => {
+      const whole = from === slot.start && to === end;
+      const len = whole ? slot.duration : to - from;
+      if (!whole && len < frame - EPS) return;
+      const count = Math.max(1, Math.ceil((len * MIN_SPEED - EPS) / queues[stage].longest));
+      const duration = len / count;
+      for (let j = 0; j < count; j++) {
+        const start = from + j * duration;
+        result.push({ stage, slot: whole && count === 1 ? slot : { ...slot, start, duration, hard: slot.hard || start > slot.start } });
+      }
+    };
+    for (const pin of pinned[slot.group ?? 0] ?? []) {
+      if (pin.start >= end - EPS || pin.start + pin.duration <= from + EPS) continue;
+      fill(pin.start);
+      result.push({ stage, slot: { ...slot, start: Math.max(from, pin.start) }, pin });
+      from = pin.start + pin.duration;
+    }
+    fill(end);
+  });
+  return result.sort((a, b) => a.slot.start - b.slot.start);
+}
+
+/** Unpinned clips in timeline order (see fillGroups). */
 export function fillSlots(p: PmvProject, slots: Slot[], stages: number[], pools: MaterialItem[][], o: FillOptions, ctx: FillContext, pinned: Clip[] = []): Clip[] {
   return fillGroups(p, slots, stages, pools, o, ctx, [pinned])
     .flat()
@@ -165,9 +207,9 @@ export function fillSlots(p: PmvProject, slots: Slot[], stages: number[], pools:
 }
 
 /**
- * One clip per slot, per field group (a split screen fills several tracks). `pools[stage]` holds the candidates of
- * each tag stage, `stages[i]` the stage of slot i. A slot whose middle lies in a pinned clip of its group stays empty –
- * the pinned clip plays there and counts for variety. In a split screen's field the clips whose shape fits it come
+ * Fill each slot per field group (a split screen fills several tracks). `pools[stage]` holds the candidates of
+ * each tag stage, `stages[i]` the stage of slot i. Pinned clips keep their exact positions and count for variety.
+ * In a split screen's field the clips whose shape fits it come
  * first. Deterministic: all randomness comes from `o.seed`.
  */
 export function fillGroups(p: PmvProject, slots: Slot[], stages: number[], pools: MaterialItem[][], o: FillOptions, ctx: FillContext, pinned: Clip[][] = []): Clip[][] {
@@ -176,6 +218,14 @@ export function fillGroups(p: PmvProject, slots: Slot[], stages: number[], pools
 
 export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[], pools: MaterialItem[][], o: FillOptions, ctx: FillContext, pinned: Clip[][] = []): Generator<number, Clip[][]> {
   const rnd = mulberry32(o.seed ^ 0x9e3779b9);
+  // Direct callers can supply snippets made before a source was shortened or replaced.
+  pools = pools.map((pool) => pool.flatMap((it) => {
+    const bounded = boundedItem(it, p.sources[it.snippet.sceneId]?.duration);
+    return bounded ? [bounded] : [];
+  }));
+  const available = pools.flat();
+  if (!available.length) return [];
+  pools = pools.map((pool) => pool.length ? pool : available);
   const queues = pools.map((items) => new Pool(items, o.order, rnd));
   const beat = beatLength(p.beatGrid);
   // transitions draw from their own sequence: the clips of a seed stay the same whatever transition is chosen
@@ -189,7 +239,7 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
   const recentScenes: string[] = [];
   const recentPerformers: string[][] = [];
   const usage = new SourceUsage();
-  const spread = new SourceSpread(pools.flat());
+  const spread = new SourceSpread(available);
   const motionIndex = o.paceMatch ? new MotionIndex(ctx.speedMaps, ctx.speedPct) : null;
   const stageMotion = pools.map((pool) => motionIndex && pool.some((it) => motionIndex.has(it.snippet.sceneId)) ? motionIndex : null);
   const smallMotionPools = queues.map((pool, i) => o.order === "shuffle" && pool.scenes > 2 && pool.scenes <= RECENT_SCENES &&
@@ -221,26 +271,25 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
   const out: Clip[][] = [];
   // what each field shows (scene, until when)
   const showing: Array<{ sceneId: string; until: number } | undefined> = [];
-  for (let k = 0; k < slots.length; k++) {
-    const slot = slots[k];
+  const work = playableSlots(slots, stages, queues, pinned, 1 / p.output.fps);
+  for (let k = 0; k < work.length; k++) {
+    const { slot, stage, pin } = work[k];
     const group = slot.group ?? 0;
-    const mid = slot.start + slot.duration / 2;
-    const pin = (pinned[group] ?? []).find((c) => c.start <= mid && c.start + c.duration > mid);
     if (pin) {
       if (!seenPins.has(pin.id)) { spread.record(pin.sceneId, pin.sourceIn, pin.duration * pin.speed); seenPins.add(pin.id); }
       recentScenes.push(pin.sceneId);
       recentPerformers.push([]);
       showing[group] = { sceneId: pin.sceneId, until: pin.start + pin.duration };
-      yield (k + 1) / slots.length;
+      yield (k + 1) / work.length;
       continue;
     }
     const others = new Set(showing.flatMap((x, g) => (x && g !== group && x.until > slot.start + EPS ? [x.sceneId] : [])));
-    const stage = queues[stages[k]] ? stages[k] : 0;
     const pool = queues[stage];
     const motion = stageMotion[stage];
     const smallMotionPool = smallMotionPools[stage];
-    const wantedSpeed = rampedSpeed(o, slot);
+    const wantedSpeed = clamp(rampedSpeed(o, slot), MIN_SPEED, MAX_SPEED);
     const wantedNeed = slot.duration * wantedSpeed;
+    const minNeed = slot.duration * MIN_SPEED - EPS;
     const protect = variance > 0 && (variance === 1 || varianceRnd() < variance);
     const varietyWindow = Math.min(RECENT_SCENES, Math.max(0, pool.scenes - 1));
     const recent = varietyWindow ? recentScenes.slice(-varietyWindow) : [];
@@ -260,6 +309,7 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
       return result;
     };
     const it = pool.take((cand) => {
+      if (cand.snippet.out - cand.snippet.in < minNeed) return Infinity;
       let c = 0;
       const need = Math.min(wantedNeed, cand.snippet.out - cand.snippet.in);
       if (protect && (cand.fixedStart || variesOffset)) {
@@ -285,11 +335,12 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
       if (others.has(cand.snippet.sceneId)) c += ON_SCREEN;
       return c;
       // in a split screen, when only scenes on screen are left in line, clips used before count too
-    }, protect || !!motion || others.size > 0, protect || motion ? REUSE_THRESHOLD : ON_SCREEN - 1, protect ? Infinity : LOOKAHEAD, smallMotionPool);
+    }, protect || !!motion || others.size > 0, protect || motion ? REUSE_THRESHOLD : ON_SCREEN - 1,
+      protect || pool.shortest < minNeed ? Infinity : LOOKAHEAD, smallMotionPool);
     const s = it.snippet;
     const len = s.out - s.in;
     // A short marker/range fills the slot by slowing down instead of spilling past its end.
-    const speed = Math.min(wantedSpeed, len / slot.duration);
+    const speed = Math.max(MIN_SPEED, Math.min(wantedSpeed, len / slot.duration));
     const need = slot.duration * speed;
     let start = s.in;
 
@@ -309,8 +360,7 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
         start = lo + rnd() * room;
       }
     }
-    const fileDur = p.sources[s.sceneId]?.duration ?? 0;
-    if (fileDur > 0 && start + need > fileDur) start = Math.max(0, fileDur - need);
+    start = clamp(start, s.in, Math.max(s.in, s.out - need));
 
     recentScenes.push(s.sceneId);
     recentPerformers.push(it.performers);
@@ -332,7 +382,7 @@ export function* fillGroupsSteps(p: PmvProject, slots: Slot[], stages: number[],
       label: s.label,
     });
     showing[group] = { sceneId: s.sceneId, until: slot.start + slot.duration };
-    yield (k + 1) / slots.length;
+    yield (k + 1) / work.length;
   }
   return Array.from(out, (x) => x ?? []);
 }

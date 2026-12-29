@@ -16,6 +16,20 @@ const cut = (o: object = {}) => ({ mode: "fixed" as const, pace: "normal" as con
 const item = (sceneId: string): MaterialItem => ({ snippet: { id: `sn_${sceneId}`, sceneId, markerId: null, in: 0, out: 100, label: sceneId, tags: [] }, performers: [], fixedStart: false });
 
 describe("which layout plays where", () => {
+  it("fills the second field when a kept clip occupies the whole main field", () => {
+    const pin = clip("1", 0, 4, { pinned: true });
+    const p = project([], [pin]);
+    const s = defaultSettings(p.tracks[1].id);
+    s.style = { ...s.style, layouts: withLayouts(["duo"]) };
+    const { result, stats } = buildGeneration(p, s, { from: 0, to: 4 }, { pools: [[item("2")]], sources: [], context: noMaps });
+    expect(result.clips).toHaveLength(0);
+    expect(stats.clips).toBeGreaterThan(0);
+    const q = applyGeneration(p, result);
+    expect(q.tracks[1].clips).toEqual([pin]);
+    expect(q.tracks[0].clips.reduce((n, c) => n + c.duration, 0)).toBeCloseTo(4);
+    expect(q.layouts[0].kind).toBe("duo");
+  });
+
   it("full screen while it is calm, the fullest on the drop, and the same per seed", () => {
     const beats = analyzeBeats(GRID, 0, 32, quietThenLoud);
     const steps = planLayouts(beats, MOODS.classic.style.layouts, 1);
@@ -112,6 +126,21 @@ describe("the fields of a layout", () => {
     const longest = (o: object) => Math.max(...layoutSlots(every4, duo, opts({ to: 16, beats: b16, ...o })).map((s) => s.duration));
     expect(longest({})).toBeCloseTo(4);
     expect(longest({ maxBeats: 4 })).toBeLessThanOrEqual(2 + 1e-6);
+  });
+
+  it("cuts all four fields when their clips reach the same maximum together", () => {
+    const out = layoutSlots(slots, [{ t: 0, kind: "quad" }], opts({ maxBeats: 1 }));
+    for (let g = 0; g < 4; g++) {
+      const field = out.filter((s) => s.group === g);
+      expect(field.map((s) => s.start)).toEqual(slots.map((s) => s.start));
+      expect(field.every((s) => s.duration === 0.5)).toBe(true);
+    }
+  });
+
+  it("counts a fractional pattern cut coinciding with a beat only once", () => {
+    const fieldOrder = (list: typeof slots) => layoutSlots(list, steps, opts({ maxBeats: 20 })).map((s) => s.group);
+    const rounded = slots.map((s, i) => i === 5 ? { ...s, start: s.start + 1e-9 } : s);
+    expect(fieldOrder(rounded)).toEqual(fieldOrder(slots));
   });
 
   it("a narrow field gets the clips whose shape fits it; a clip shape rule wins over variety", () => {
